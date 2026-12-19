@@ -50,7 +50,7 @@ fn decode_png(bytes: &[u8]) -> Image {
 
 impl FromWorld for PieceSprites {
     fn from_world(world: &mut World) -> Self {
-        let embedded: [((Faction, Role), &[u8]); 12] = [
+        let embedded: [((Faction, Role), &[u8]); 24] = [
             ((Faction::Mapuche, Role::King), include_bytes!("../assets/sprites/mapuche/king.png")),
             ((Faction::Mapuche, Role::Queen), include_bytes!("../assets/sprites/mapuche/queen.png")),
             ((Faction::Mapuche, Role::Rook), include_bytes!("../assets/sprites/mapuche/rook.png")),
@@ -63,15 +63,27 @@ impl FromWorld for PieceSprites {
             ((Faction::RapaNui, Role::Bishop), include_bytes!("../assets/sprites/rapa_nui/bishop.png")),
             ((Faction::RapaNui, Role::Knight), include_bytes!("../assets/sprites/rapa_nui/knight.png")),
             ((Faction::RapaNui, Role::Pawn), include_bytes!("../assets/sprites/rapa_nui/pawn.png")),
+            ((Faction::ClasicasBlancas, Role::King), include_bytes!("../assets/sprites/clasicas_blancas/king.png")),
+            ((Faction::ClasicasBlancas, Role::Queen), include_bytes!("../assets/sprites/clasicas_blancas/queen.png")),
+            ((Faction::ClasicasBlancas, Role::Rook), include_bytes!("../assets/sprites/clasicas_blancas/rook.png")),
+            ((Faction::ClasicasBlancas, Role::Bishop), include_bytes!("../assets/sprites/clasicas_blancas/bishop.png")),
+            ((Faction::ClasicasBlancas, Role::Knight), include_bytes!("../assets/sprites/clasicas_blancas/knight.png")),
+            ((Faction::ClasicasBlancas, Role::Pawn), include_bytes!("../assets/sprites/clasicas_blancas/pawn.png")),
+            ((Faction::ClasicasNegras, Role::King), include_bytes!("../assets/sprites/clasicas_negras/king.png")),
+            ((Faction::ClasicasNegras, Role::Queen), include_bytes!("../assets/sprites/clasicas_negras/queen.png")),
+            ((Faction::ClasicasNegras, Role::Rook), include_bytes!("../assets/sprites/clasicas_negras/rook.png")),
+            ((Faction::ClasicasNegras, Role::Bishop), include_bytes!("../assets/sprites/clasicas_negras/bishop.png")),
+            ((Faction::ClasicasNegras, Role::Knight), include_bytes!("../assets/sprites/clasicas_negras/knight.png")),
+            ((Faction::ClasicasNegras, Role::Pawn), include_bytes!("../assets/sprites/clasicas_negras/pawn.png")),
         ];
 
         let mut images = world.resource_mut::<Assets<Image>>();
-        let mut handles = HashMap::with_capacity(12);
+        let mut handles = HashMap::with_capacity(24);
         for ((faction, role), bytes) in embedded {
             handles.insert((faction, role), images.add(decode_png(bytes)));
         }
 
-        let mut crests = HashMap::with_capacity(2);
+        let mut crests = HashMap::with_capacity(4);
         crests.insert(
             Faction::Mapuche,
             images.add(decode_png(include_bytes!("../assets/branding/mapuche_crest.png"))),
@@ -79,6 +91,14 @@ impl FromWorld for PieceSprites {
         crests.insert(
             Faction::RapaNui,
             images.add(decode_png(include_bytes!("../assets/branding/rapa_nui_crest.png"))),
+        );
+        crests.insert(
+            Faction::ClasicasBlancas,
+            handles.get(&(Faction::ClasicasBlancas, Role::King)).unwrap().clone(),
+        );
+        crests.insert(
+            Faction::ClasicasNegras,
+            handles.get(&(Faction::ClasicasNegras, Role::King)).unwrap().clone(),
         );
 
         let app_img = decode_png(include_bytes!("../assets/branding/app_icon.png"));

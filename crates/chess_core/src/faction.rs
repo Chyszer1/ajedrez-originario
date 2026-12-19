@@ -1,11 +1,12 @@
 use shakmaty::Role;
 
-/// Pueblos originarios disponibles para representar un bando en el tablero.
-/// Diseñado como enum/registro extensible para sumar más pueblos (Selk'nam, Aymara, etc.).
+/// Facciones / estilos visuales disponibles para representar un bando en el tablero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Faction {
     Mapuche,
     RapaNui,
+    ClasicasBlancas,
+    ClasicasNegras,
 }
 
 impl Faction {
@@ -13,6 +14,8 @@ impl Faction {
         match self {
             Faction::Mapuche => "mapuche",
             Faction::RapaNui => "rapa_nui",
+            Faction::ClasicasBlancas => "clasicas_blancas",
+            Faction::ClasicasNegras => "clasicas_negras",
         }
     }
 
@@ -20,6 +23,8 @@ impl Faction {
         match self {
             Faction::Mapuche => "Mapuche",
             Faction::RapaNui => "Rapa Nui",
+            Faction::ClasicasBlancas => "Clásicas (Blancas)",
+            Faction::ClasicasNegras => "Clásicas (Negras)",
         }
     }
 
@@ -27,10 +32,12 @@ impl Faction {
         match self {
             Faction::Mapuche => "Madera nativa tallada",
             Faction::RapaNui => "Piedra volcánica y basáltica",
+            Faction::ClasicasBlancas => "Staunton marfil y madera clara",
+            Faction::ClasicasNegras => "Staunton ébano oscuro",
         }
     }
 
-    /// Nombre cultural de cada pieza según el pueblo originario.
+    /// Nombre de cada pieza según el estilo o pueblo.
     pub fn piece_title(self, role: Role) -> &'static str {
         match (self, role) {
             (Faction::Mapuche, Role::King) => "Lonko / Toki (Rey)",
@@ -46,6 +53,13 @@ impl Faction {
             (Faction::RapaNui, Role::Bishop) => "Tangata Manu (Alfil)",
             (Faction::RapaNui, Role::Knight) => "Manutara (Caballo)",
             (Faction::RapaNui, Role::Pawn) => "Moai (Peón)",
+
+            (Faction::ClasicasBlancas | Faction::ClasicasNegras, Role::King) => "Rey clásico",
+            (Faction::ClasicasBlancas | Faction::ClasicasNegras, Role::Queen) => "Reina clásica",
+            (Faction::ClasicasBlancas | Faction::ClasicasNegras, Role::Rook) => "Torre clásica",
+            (Faction::ClasicasBlancas | Faction::ClasicasNegras, Role::Bishop) => "Alfil clásico",
+            (Faction::ClasicasBlancas | Faction::ClasicasNegras, Role::Knight) => "Caballo clásico",
+            (Faction::ClasicasBlancas | Faction::ClasicasNegras, Role::Pawn) => "Peón clásico",
         }
     }
 
@@ -70,6 +84,11 @@ pub struct FactionRegistry;
 
 impl FactionRegistry {
     pub fn all() -> &'static [Faction] {
-        &[Faction::Mapuche, Faction::RapaNui]
+        &[
+            Faction::Mapuche,
+            Faction::RapaNui,
+            Faction::ClasicasBlancas,
+            Faction::ClasicasNegras,
+        ]
     }
 }

@@ -3,7 +3,7 @@ use bevy::window::{MonitorSelection, WindowMode};
 use chess_core::{Color as ChessColor, GameMode, GameStatus, Role};
 
 use crate::assets::PieceSprites;
-use crate::state::{AppState, BoardMetrics, GameSession};
+use crate::state::{AppState, BoardMetrics, GameSession, PieceSetStyle};
 use crate::theme::ui_font;
 
 #[derive(Component, Clone, Copy)]
@@ -13,6 +13,7 @@ enum HudAction {
     BackToMenu,
     ToggleBoardFocus,
     ToggleFullscreen,
+    TogglePieceStyle,
     Promote(Role),
 }
 
@@ -21,6 +22,12 @@ struct SidebarPanel;
 
 #[derive(Component)]
 struct FloatingExpandBar;
+
+#[derive(Component)]
+struct SideBadgeCrest(ChessColor);
+
+#[derive(Component)]
+struct SideBadgeLabel(ChessColor);
 
 #[derive(Component)]
 struct TurnBannerText;
@@ -38,6 +45,12 @@ struct SelectedPieceText;
 struct HistoryText;
 
 #[derive(Component)]
+struct CapturedCrest(ChessColor);
+
+#[derive(Component)]
+struct CapturedLabel(ChessColor);
+
+#[derive(Component)]
 struct CapturedTopRow;
 
 #[derive(Component)]
@@ -45,6 +58,9 @@ struct CapturedBottomRow;
 
 #[derive(Component)]
 struct FullscreenHudLabel;
+
+#[derive(Component)]
+struct PieceStyleHudLabel;
 
 #[derive(Component)]
 struct PromotionModal;
@@ -71,7 +87,7 @@ impl Plugin for HudPlugin {
                 (
                     handle_hud_hotkeys,
                     sync_hud_layout_and_turn,
-                    sync_hud_modals_and_captures,
+                    sync_hud_factions_and_captures,
                     clear_hud_dirty,
                 )
                     .chain()
@@ -103,7 +119,6 @@ fn setup_hud(
     let white_faction = session.faction_for(ChessColor::White);
     let black_faction = session.faction_for(ChessColor::Black);
 
-    // Panel lateral derecho
     commands
         .spawn((
             Node {
@@ -113,7 +128,7 @@ fn setup_hud(
                 bottom: px(16.0),
                 width: px(metrics.sidebar_width.max(340.0)),
                 flex_direction: FlexDirection::Column,
-                row_gap: px(10.0),
+                row_gap: px(9.0),
                 padding: UiRect::all(px(16.0)),
                 border: UiRect::all(px(2.0)),
                 border_radius: BorderRadius::all(px(12.0)),
@@ -137,8 +152,8 @@ fn setup_hud(
                     hdr.spawn((
                         ImageNode::new(sprites.app_logo()),
                         Node {
-                            width: px(46.0),
-                            height: px(46.0),
+                            width: px(44.0),
+                            height: px(44.0),
                             ..default()
                         },
                     ));
@@ -150,18 +165,18 @@ fn setup_hud(
                     .with_children(|col| {
                         col.spawn((
                             Text::new("AJEDREZ ORIGINARIO"),
-                            ui_font(20.0),
+                            ui_font(19.5),
                             TextColor(Color::srgb(0.95, 0.85, 0.65)),
                         ));
                         col.spawn((
                             Text::new(mode_label),
-                            ui_font(13.5),
+                            ui_font(13.0),
                             TextColor(Color::srgb(0.75, 0.68, 0.58)),
                         ));
                     });
                 });
 
-            // Tarjetas de los 2 pueblos enfrentados con sus escudos
+            // Tarjetas de ambos bandos con sus escudos
             panel
                 .spawn(Node {
                     flex_direction: FlexDirection::Row,
@@ -200,17 +215,19 @@ fn setup_hud(
                                         height: px(28.0),
                                         ..default()
                                     },
+                                    SideBadgeCrest(color),
                                 ));
                                 badge.spawn((
                                     Text::new(format!("{}\n({})", faction.display_name(), side_tag)),
-                                    ui_font(12.5),
+                                    ui_font(12.0),
                                     TextColor(Color::srgb(0.90, 0.84, 0.74)),
+                                    SideBadgeLabel(color),
                                 ));
                             });
                     }
                 });
 
-            // Turno / Estado con escudo del bando activo
+            // Turno / Estado
             panel
                 .spawn((
                     Node {
@@ -237,20 +254,20 @@ fn setup_hud(
                     ));
                     turn_box.spawn((
                         Text::new(""),
-                        ui_font(15.5),
+                        ui_font(15.0),
                         TextColor(Color::srgb(0.98, 0.94, 0.86)),
                         TurnBannerText,
                     ));
                 });
 
-            // Pieza seleccionada (ícono + nombre cultural)
+            // Pieza seleccionada
             panel
                 .spawn((
                     Node {
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
                         column_gap: px(10.0),
-                        min_height: px(38.0),
+                        min_height: px(36.0),
                         padding: UiRect::axes(px(8.0), px(6.0)),
                         border: UiRect::all(px(1.0)),
                         border_radius: BorderRadius::all(px(8.0)),
@@ -272,13 +289,13 @@ fn setup_hud(
                     ));
                     sel.spawn((
                         Text::new("Haz clic en una pieza propia para ver su nombre y jugadas."),
-                        ui_font(13.0),
+                        ui_font(12.5),
                         TextColor(Color::srgb(0.84, 0.78, 0.68)),
                         SelectedPieceText,
                     ));
                 });
 
-            // Capturas con escudos
+            // Capturas
             panel
                 .spawn(Node {
                     flex_direction: FlexDirection::Row,
@@ -294,16 +311,18 @@ fn setup_hud(
                             height: px(18.0),
                             ..default()
                         },
+                        CapturedCrest(ChessColor::Black),
                     ));
                     row.spawn((
-                        Text::new(format!("Capturas de {} (Negras):", black_faction.display_name())),
-                        ui_font(13.0),
+                        Text::new(format!("Capturas de {}:", black_faction.display_name())),
+                        ui_font(12.5),
                         TextColor(Color::srgb(0.76, 0.68, 0.58)),
+                        CapturedLabel(ChessColor::Black),
                     ));
                 });
             panel.spawn((
                 Node {
-                    min_height: px(28.0),
+                    min_height: px(26.0),
                     flex_direction: FlexDirection::Row,
                     flex_wrap: FlexWrap::Wrap,
                     align_items: AlignItems::Center,
@@ -329,16 +348,18 @@ fn setup_hud(
                             height: px(18.0),
                             ..default()
                         },
+                        CapturedCrest(ChessColor::White),
                     ));
                     row.spawn((
-                        Text::new(format!("Capturas de {} (Blancas):", white_faction.display_name())),
-                        ui_font(13.0),
+                        Text::new(format!("Capturas de {}:", white_faction.display_name())),
+                        ui_font(12.5),
                         TextColor(Color::srgb(0.76, 0.68, 0.58)),
+                        CapturedLabel(ChessColor::White),
                     ));
                 });
             panel.spawn((
                 Node {
-                    min_height: px(28.0),
+                    min_height: px(26.0),
                     flex_direction: FlexDirection::Row,
                     flex_wrap: FlexWrap::Wrap,
                     align_items: AlignItems::Center,
@@ -352,7 +373,7 @@ fn setup_hud(
             // Historial
             panel.spawn((
                 Text::new("Últimas jugadas"),
-                ui_font(14.0),
+                ui_font(13.5),
                 TextColor(Color::srgb(0.88, 0.78, 0.62)),
             ));
             panel
@@ -370,12 +391,12 @@ fn setup_hud(
                 ))
                 .with_child((
                     Text::new("Aún no hay jugadas."),
-                    ui_font(13.5),
+                    ui_font(13.0),
                     TextColor(Color::srgb(0.85, 0.80, 0.72)),
                     HistoryText,
                 ));
 
-            // Banner de fin de partida
+            // Banner fin de partida
             panel
                 .spawn((
                     Node {
@@ -392,13 +413,35 @@ fn setup_hud(
                 ))
                 .with_child((
                     Text::new(""),
-                    ui_font(15.5),
+                    ui_font(15.0),
                     TextLayout::justify(Justify::Center),
                     TextColor(Color::WHITE),
                     GameOverText,
                 ));
 
-            // Botones de vista (Pantalla Completa + Solo Tablero)
+            // Cambio rápido de estilo de piezas (Originarias <-> Clásicas)
+            panel
+                .spawn((
+                    Node {
+                        padding: UiRect::axes(px(10.0), px(7.0)),
+                        justify_content: JustifyContent::Center,
+                        border: UiRect::all(px(1.5)),
+                        border_radius: BorderRadius::all(px(8.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.20, 0.16, 0.13)),
+                    BorderColor::all(Color::srgb(0.54, 0.41, 0.25)),
+                    HudAction::TogglePieceStyle,
+                ))
+                .observe(on_hud_click)
+                .with_child((
+                    Text::new(piece_style_label(session.piece_style)),
+                    ui_font(13.0),
+                    TextColor(Color::srgb(0.95, 0.89, 0.78)),
+                    PieceStyleHudLabel,
+                ));
+
+            // Botones de vista
             panel
                 .spawn(Node {
                     flex_direction: FlexDirection::Row,
@@ -422,7 +465,7 @@ fn setup_hud(
                     .observe(on_hud_click)
                     .with_child((
                         Text::new("Solo Tablero (Tab)"),
-                        ui_font(13.0),
+                        ui_font(12.5),
                         TextColor(Color::srgb(0.94, 0.88, 0.78)),
                     ));
 
@@ -442,7 +485,7 @@ fn setup_hud(
                     .observe(on_hud_click)
                     .with_child((
                         Text::new("Pantalla Completa (F11)"),
-                        ui_font(13.0),
+                        ui_font(12.5),
                         TextColor(Color::srgb(0.94, 0.88, 0.78)),
                         FullscreenHudLabel,
                     ));
@@ -465,7 +508,7 @@ fn setup_hud(
                         row.spawn((
                             Node {
                                 flex_grow: 1.0,
-                                padding: UiRect::axes(px(8.0), px(10.0)),
+                                padding: UiRect::axes(px(8.0), px(9.0)),
                                 justify_content: JustifyContent::Center,
                                 border: UiRect::all(px(1.5)),
                                 border_radius: BorderRadius::all(px(8.0)),
@@ -478,14 +521,14 @@ fn setup_hud(
                         .observe(on_hud_click)
                         .with_child((
                             Text::new(label),
-                            ui_font(14.0),
+                            ui_font(13.5),
                             TextColor(Color::srgb(0.96, 0.90, 0.80)),
                         ));
                     }
                 });
         });
 
-    // Barra flotante cuando el tablero está en modo "Solo Tablero" (sidebar colapsado)
+    // Barra flotante cuando el tablero está en modo "Solo Tablero"
     commands
         .spawn((
             Node {
@@ -680,6 +723,9 @@ fn on_hud_click(
             }
             session.hud_dirty = true;
         }
+        HudAction::TogglePieceStyle => {
+            session.toggle_piece_style();
+        }
         HudAction::Promote(role) => {
             if let Some((from, to)) = session.pending_promotion.take() {
                 let _ = session.game.try_make_move(from, to, Some(role));
@@ -726,6 +772,7 @@ fn sync_hud_layout_and_turn(
             Without<SelectedPieceText>,
             Without<HistoryText>,
             Without<FullscreenHudLabel>,
+            Without<PieceStyleHudLabel>,
         ),
     >,
     mut sel_icon_q: Query<
@@ -744,6 +791,7 @@ fn sync_hud_layout_and_turn(
             Without<TurnBannerText>,
             Without<HistoryText>,
             Without<FullscreenHudLabel>,
+            Without<PieceStyleHudLabel>,
         ),
     >,
     mut history_q: Query<
@@ -753,6 +801,7 @@ fn sync_hud_layout_and_turn(
             Without<TurnBannerText>,
             Without<SelectedPieceText>,
             Without<FullscreenHudLabel>,
+            Without<PieceStyleHudLabel>,
         ),
     >,
     mut fs_lbl_q: Query<
@@ -762,6 +811,17 @@ fn sync_hud_layout_and_turn(
             Without<TurnBannerText>,
             Without<SelectedPieceText>,
             Without<HistoryText>,
+            Without<PieceStyleHudLabel>,
+        ),
+    >,
+    mut style_lbl_q: Query<
+        &mut Text,
+        (
+            With<PieceStyleHudLabel>,
+            Without<TurnBannerText>,
+            Without<SelectedPieceText>,
+            Without<HistoryText>,
+            Without<FullscreenHudLabel>,
         ),
     >,
 ) {
@@ -776,6 +836,10 @@ fn sync_hud_layout_and_turn(
 
     if !session.hud_dirty {
         return;
+    }
+
+    if let Ok(mut txt) = style_lbl_q.single_mut() {
+        txt.0 = piece_style_label(session.piece_style);
     }
 
     if let Ok(mut sb) = sidebar_q.single_mut() {
@@ -876,20 +940,41 @@ fn sync_hud_layout_and_turn(
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn sync_hud_modals_and_captures(
+fn sync_hud_factions_and_captures(
     mut commands: Commands,
     session: Res<GameSession>,
     sprites: Res<PieceSprites>,
+    mut side_crests_q: Query<(&SideBadgeCrest, &mut ImageNode), (Without<CapturedCrest>, Without<PromoCardIcon>)>,
+    mut side_labels_q: Query<(&SideBadgeLabel, &mut Text), (Without<CapturedLabel>, Without<GameOverText>, Without<PromoCardLabel>)>,
+    mut cap_crests_q: Query<(&CapturedCrest, &mut ImageNode), (Without<SideBadgeCrest>, Without<PromoCardIcon>)>,
+    mut cap_labels_q: Query<(&CapturedLabel, &mut Text), (Without<SideBadgeLabel>, Without<GameOverText>, Without<PromoCardLabel>)>,
     mut over_banner_q: Query<&mut Node, (With<GameOverBanner>, Without<PromotionModal>)>,
-    mut over_text_q: Query<&mut Text, (With<GameOverText>, Without<PromoCardLabel>)>,
+    mut over_text_q: Query<&mut Text, (With<GameOverText>, Without<PromoCardLabel>, Without<SideBadgeLabel>, Without<CapturedLabel>)>,
     mut promo_modal_q: Query<&mut Node, (With<PromotionModal>, Without<GameOverBanner>)>,
-    mut promo_icons_q: Query<(&PromoCardIcon, &mut ImageNode)>,
-    mut promo_labels_q: Query<(&PromoCardLabel, &mut Text), Without<GameOverText>>,
+    mut promo_icons_q: Query<(&PromoCardIcon, &mut ImageNode), (Without<SideBadgeCrest>, Without<CapturedCrest>)>,
+    mut promo_labels_q: Query<(&PromoCardLabel, &mut Text), (Without<GameOverText>, Without<SideBadgeLabel>, Without<CapturedLabel>)>,
     cap_top_q: Query<(Entity, Option<&Children>), With<CapturedTopRow>>,
     cap_bot_q: Query<(Entity, Option<&Children>), With<CapturedBottomRow>>,
 ) {
     if !session.hud_dirty {
         return;
+    }
+
+    for (badge, mut img) in &mut side_crests_q {
+        img.image = sprites.crest(session.faction_for(badge.0));
+    }
+    for (badge, mut txt) in &mut side_labels_q {
+        let side_tag = match badge.0 {
+            ChessColor::White => "Blancas",
+            ChessColor::Black => "Negras",
+        };
+        txt.0 = format!("{}\n({})", session.faction_for(badge.0).display_name(), side_tag);
+    }
+    for (cap, mut img) in &mut cap_crests_q {
+        img.image = sprites.crest(session.faction_for(cap.0));
+    }
+    for (cap, mut txt) in &mut cap_labels_q {
+        txt.0 = format!("Capturas de {}:", session.faction_for(cap.0).display_name());
     }
 
     let turn_faction = session.faction_for(session.game.turn());
@@ -987,5 +1072,12 @@ fn sync_hud_modals_and_captures(
                 }
             }
         });
+    }
+}
+
+fn piece_style_label(style: PieceSetStyle) -> String {
+    match style {
+        PieceSetStyle::Originarias => "Piezas: Originarias (cambiar a Clásicas)".to_string(),
+        PieceSetStyle::Clasicas => "Piezas: Clásicas (cambiar a Originarias)".to_string(),
     }
 }

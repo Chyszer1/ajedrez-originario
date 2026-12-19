@@ -15,13 +15,20 @@ pub enum MenuModeChoice {
     VsAiMedium,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PieceSetStyle {
+    Originarias,
+    Clasicas,
+}
+
 /// Configuración de partida elegida desde el menú.
 #[derive(Resource, Debug, Clone)]
 pub struct MatchConfig {
     pub mode_choice: MenuModeChoice,
-    /// Qué pueblo va con las piezas blancas (que mueven primero).
+    pub piece_style: PieceSetStyle,
+    /// Qué pueblo o estilo va con las piezas blancas (que mueven primero).
     pub white_faction: Faction,
-    /// Qué pueblo va con las piezas negras.
+    /// Qué pueblo o estilo va con las piezas negras.
     pub black_faction: Faction,
     /// En modo vs IA, qué color juega la persona humana.
     pub human_color: Color,
@@ -31,6 +38,7 @@ impl Default for MatchConfig {
     fn default() -> Self {
         Self {
             mode_choice: MenuModeChoice::VsAiMedium,
+            piece_style: PieceSetStyle::Originarias,
             white_faction: Faction::Mapuche,
             black_faction: Faction::RapaNui,
             human_color: Color::White,
@@ -39,6 +47,19 @@ impl Default for MatchConfig {
 }
 
 impl MatchConfig {
+    pub fn set_piece_style(&mut self, style: PieceSetStyle) {
+        self.piece_style = style;
+        match style {
+            PieceSetStyle::Originarias => {
+                self.white_faction = Faction::Mapuche;
+                self.black_faction = Faction::RapaNui;
+            }
+            PieceSetStyle::Clasicas => {
+                self.white_faction = Faction::ClasicasBlancas;
+                self.black_faction = Faction::ClasicasNegras;
+            }
+        }
+    }
     pub fn game_mode(&self) -> GameMode {
         match self.mode_choice {
             MenuModeChoice::TwoPlayers => GameMode::LocalTwoPlayer,
@@ -109,6 +130,7 @@ impl BoardMetrics {
 pub struct GameSession {
     pub game: ChessGame,
     pub mode: GameMode,
+    pub piece_style: PieceSetStyle,
     pub white_faction: Faction,
     pub black_faction: Faction,
     pub selected: Option<Square>,
@@ -125,6 +147,7 @@ impl GameSession {
         Self {
             game: ChessGame::new(),
             mode: cfg.game_mode(),
+            piece_style: cfg.piece_style,
             white_faction: cfg.white_faction,
             black_faction: cfg.black_faction,
             selected: None,
@@ -135,6 +158,23 @@ impl GameSession {
             board_dirty: true,
             hud_dirty: true,
         }
+    }
+
+    pub fn toggle_piece_style(&mut self) {
+        self.piece_style = match self.piece_style {
+            PieceSetStyle::Originarias => {
+                self.white_faction = Faction::ClasicasBlancas;
+                self.black_faction = Faction::ClasicasNegras;
+                PieceSetStyle::Clasicas
+            }
+            PieceSetStyle::Clasicas => {
+                self.white_faction = Faction::Mapuche;
+                self.black_faction = Faction::RapaNui;
+                PieceSetStyle::Originarias
+            }
+        };
+        self.board_dirty = true;
+        self.hud_dirty = true;
     }
 
     pub fn reset(&mut self) {
