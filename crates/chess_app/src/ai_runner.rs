@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures_lite::future};
-use chess_core::{GameMode, Move, choose_best_move};
+use chess_core::{GameMode, Move, choose_best_move_for_bot};
 
 use crate::state::{AppState, GameSession};
 
@@ -27,16 +27,17 @@ fn spawn_ai_task(
         return;
     }
 
-    let GameMode::VsAi { difficulty, .. } = session.mode else {
+    let GameMode::VsAi { bot_id, .. } = session.mode else {
         return;
     };
 
     let pos = session.game.position().clone();
+    let history_uci = session.game.uci_history();
     session.ai_thinking = true;
     session.hud_dirty = true;
 
     let pool = AsyncComputeTaskPool::get();
-    let task = pool.spawn(async move { choose_best_move(&pos, difficulty) });
+    let task = pool.spawn(async move { choose_best_move_for_bot(&pos, &history_uci, bot_id) });
     commands.spawn((AiMoveTask(task), DespawnOnExit(AppState::Playing)));
 }
 

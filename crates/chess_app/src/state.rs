@@ -1,18 +1,21 @@
 use bevy::prelude::*;
-use chess_core::{AiDifficulty, ChessGame, Color, Faction, GameMode, Square};
+use chess_core::{
+    BOT_PROFILES, BotId, ChessGame, Color, ComplexityLevel, Faction, GameMode, GamePhase,
+    HistoricalSchool, Square, StrategicStyle,
+};
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AppState {
     #[default]
     Menu,
+    Strategies,
     Playing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuModeChoice {
     TwoPlayers,
-    VsAiBasic,
-    VsAiMedium,
+    VsBot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,10 +24,46 @@ pub enum PieceSetStyle {
     Clasicas,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrategyCategory {
+    All,
+    School(HistoricalSchool),
+    Style(StrategicStyle),
+    Phase(GamePhase),
+    Complexity(ComplexityLevel),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaxonomyTab {
+    All,
+    BySchool,
+    ByStyle,
+    ByPhase,
+    ByComplexity,
+}
+
+#[derive(Resource, Debug, Clone)]
+pub struct StrategyBrowserState {
+    pub tab: TaxonomyTab,
+    pub category: StrategyCategory,
+    pub page: usize,
+}
+
+impl Default for StrategyBrowserState {
+    fn default() -> Self {
+        Self {
+            tab: TaxonomyTab::All,
+            category: StrategyCategory::All,
+            page: 0,
+        }
+    }
+}
+
 /// Configuración de partida elegida desde el menú.
 #[derive(Resource, Debug, Clone)]
 pub struct MatchConfig {
     pub mode_choice: MenuModeChoice,
+    pub bot_index: usize,
     pub piece_style: PieceSetStyle,
     /// Qué pueblo o estilo va con las piezas blancas (que mueven primero).
     pub white_faction: Faction,
@@ -37,7 +76,8 @@ pub struct MatchConfig {
 impl Default for MatchConfig {
     fn default() -> Self {
         Self {
-            mode_choice: MenuModeChoice::VsAiMedium,
+            mode_choice: MenuModeChoice::VsBot,
+            bot_index: 3, // Arquitecto de la Dama (Intermedio)
             piece_style: PieceSetStyle::Originarias,
             white_faction: Faction::Mapuche,
             black_faction: Faction::RapaNui,
@@ -47,6 +87,16 @@ impl Default for MatchConfig {
 }
 
 impl MatchConfig {
+    pub fn selected_bot_id(&self) -> BotId {
+        BOT_PROFILES[self.bot_index % BOT_PROFILES.len()].id
+    }
+
+    pub fn cycle_bot(&mut self, delta: isize) {
+        let len = BOT_PROFILES.len() as isize;
+        let next = (self.bot_index as isize + delta).rem_euclid(len);
+        self.bot_index = next as usize;
+    }
+
     pub fn set_piece_style(&mut self, style: PieceSetStyle) {
         self.piece_style = style;
         match style {
@@ -60,16 +110,13 @@ impl MatchConfig {
             }
         }
     }
+
     pub fn game_mode(&self) -> GameMode {
         match self.mode_choice {
             MenuModeChoice::TwoPlayers => GameMode::LocalTwoPlayer,
-            MenuModeChoice::VsAiBasic => GameMode::VsAi {
+            MenuModeChoice::VsBot => GameMode::VsAi {
                 human_color: self.human_color,
-                difficulty: AiDifficulty::Basic,
-            },
-            MenuModeChoice::VsAiMedium => GameMode::VsAi {
-                human_color: self.human_color,
-                difficulty: AiDifficulty::Medium,
+                bot_id: self.selected_bot_id(),
             },
         }
     }

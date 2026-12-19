@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, WindowMode};
-use chess_core::{Color as ChessColor, GameMode, GameStatus, Role};
+use chess_core::{Color as ChessColor, GameMode, GameStatus, Role, bot_profile};
 
 use crate::assets::PieceSprites;
 use crate::state::{AppState, BoardMetrics, GameSession, PieceSetStyle};
@@ -111,8 +111,15 @@ fn setup_hud(
 ) {
     let mode_label = match session.mode {
         GameMode::LocalTwoPlayer => "Modo: 2 Jugadores (Local)".to_string(),
-        GameMode::VsAi { difficulty, .. } => {
-            format!("Modo: Contra IA ({})", difficulty.display_name())
+        GameMode::VsAi { bot_id, .. } => {
+            let bp = bot_profile(bot_id);
+            format!(
+                "Bot: {} ({} ~{} Elo)\n{}",
+                bp.name,
+                bp.rating.stars(),
+                bp.estimated_elo,
+                bp.style.display_name()
+            )
         }
     };
 

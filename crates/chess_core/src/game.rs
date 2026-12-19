@@ -5,12 +5,15 @@ use shakmaty::{
     san::San,
 };
 
+use crate::ai::move_to_uci;
+use crate::bots::BotId;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameMode {
     LocalTwoPlayer,
     VsAi {
         human_color: Color,
-        difficulty: crate::AiDifficulty,
+        bot_id: BotId,
     },
 }
 
@@ -107,6 +110,10 @@ impl ChessGame {
 
     pub fn history(&self) -> &[MoveRecord] {
         &self.history
+    }
+
+    pub fn uci_history(&self) -> Vec<String> {
+        self.history.iter().map(|r| move_to_uci(&r.mv)).collect()
     }
 
     pub fn last_move(&self) -> Option<&MoveRecord> {

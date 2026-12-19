@@ -12,6 +12,7 @@ mod board_2d;
 mod hud;
 mod menu;
 mod state;
+mod strategies_ui;
 mod theme;
 
 use ai_runner::AiRunnerPlugin;
@@ -20,6 +21,7 @@ use board_2d::Board2dPlugin;
 use hud::HudPlugin;
 use menu::MenuPlugin;
 use state::{AppState, BoardMetrics, MatchConfig};
+use strategies_ui::StrategiesUiPlugin;
 
 fn resolve_assets_dir() -> String {
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -103,6 +105,12 @@ fn main() {
         .init_resource::<PieceSprites>()
         .add_systems(Startup, (spawn_camera, set_window_icon))
         .add_systems(Update, toggle_fullscreen_hotkey)
-        .add_plugins((MenuPlugin, Board2dPlugin, HudPlugin, AiRunnerPlugin))
+        .add_plugins((
+            MenuPlugin,
+            StrategiesUiPlugin,
+            Board2dPlugin,
+            HudPlugin,
+            AiRunnerPlugin,
+        ))
         .run();
 }
