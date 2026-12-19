@@ -65,6 +65,45 @@ impl MatchConfig {
     }
 }
 
+/// Métricas dinámicas del tablero calculadas según la ventana y modo de pantalla.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct BoardMetrics {
+    pub tile_size: f32,
+    pub board_center: Vec2,
+    pub sidebar_width: f32,
+}
+
+impl Default for BoardMetrics {
+    fn default() -> Self {
+        Self {
+            tile_size: 84.0,
+            board_center: Vec2::new(-185.0, 0.0),
+            sidebar_width: 370.0,
+        }
+    }
+}
+
+impl BoardMetrics {
+    pub fn compute(win_w: f32, win_h: f32, sidebar_collapsed: bool) -> Self {
+        let sidebar_width = if sidebar_collapsed {
+            0.0
+        } else {
+            (win_w * 0.27).clamp(320.0, 410.0)
+        };
+        let sidebar_reserved = if sidebar_collapsed { 0.0 } else { sidebar_width + 36.0 };
+        let avail_w = (win_w - sidebar_reserved - 84.0).max(240.0);
+        let avail_h = (win_h - 84.0).max(240.0);
+        let board_px = avail_w.min(avail_h);
+        let tile_size = (board_px / 8.0).floor().max(28.0);
+        let board_center = Vec2::new(-sidebar_reserved * 0.5, 0.0);
+        Self {
+            tile_size,
+            board_center,
+            sidebar_width,
+        }
+    }
+}
+
 /// Estado en vivo de la partida actual.
 #[derive(Resource, Debug)]
 pub struct GameSession {
@@ -76,6 +115,7 @@ pub struct GameSession {
     pub legal_targets: Vec<Square>,
     pub pending_promotion: Option<(Square, Square)>,
     pub ai_thinking: bool,
+    pub sidebar_collapsed: bool,
     pub board_dirty: bool,
     pub hud_dirty: bool,
 }
@@ -91,6 +131,7 @@ impl GameSession {
             legal_targets: Vec::new(),
             pending_promotion: None,
             ai_thinking: false,
+            sidebar_collapsed: false,
             board_dirty: true,
             hud_dirty: true,
         }

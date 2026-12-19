@@ -2,19 +2,32 @@ use bevy::prelude::*;
 use chess_core::{File, GameStatus, Rank, Role, Square};
 
 use crate::assets::PieceSprites;
-use crate::state::{AppState, GameSession};
-
-pub const TILE_SIZE: f32 = 76.0;
-pub const BOARD_CENTER: Vec2 = Vec2::new(-185.0, 0.0);
+use crate::state::{AppState, BoardMetrics, GameSession};
+use crate::theme::ui_font;
 
 #[derive(Component)]
 struct BoardPieceEntity;
+
+#[derive(Component)]
+struct BoardFrame;
+
+#[derive(Component)]
+struct BoardTrim;
+
+#[derive(Component)]
+struct BaseSquare(Square);
 
 #[derive(Component)]
 struct SquareHighlight(Square);
 
 #[derive(Component)]
 struct MoveDot(Square);
+
+#[derive(Component)]
+struct CoordLabel {
+    is_file: bool,
+    idx: usize,
+}
 
 pub struct Board2dPlugin;
 
@@ -23,44 +36,55 @@ impl Plugin for Board2dPlugin {
         app.add_systems(OnEnter(AppState::Playing), setup_board_2d)
             .add_systems(
                 Update,
-                (handle_board_clicks, sync_board_view)
+                (
+                    update_board_metrics,
+                    handle_board_clicks,
+                    sync_board_view,
+                )
                     .chain()
                     .run_if(in_state(AppState::Playing)),
             );
     }
 }
 
-fn square_world_pos(sq: Square, flipped: bool) -> Vec2 {
+fn square_world_pos(sq: Square, flipped: bool, metrics: &BoardMetrics) -> Vec2 {
     let file = sq.file() as i32;
     let rank = sq.rank() as i32;
     let col = if flipped { 7 - file } else { file };
     let row = if flipped { 7 - rank } else { rank };
-    let offset_x = (col as f32 - 3.5) * TILE_SIZE;
-    let offset_y = (row as f32 - 3.5) * TILE_SIZE;
-    BOARD_CENTER + Vec2::new(offset_x, offset_y)
+    let offset_x = (col as f32 - 3.5) * metrics.tile_size;
+    let offset_y = (row as f32 - 3.5) * metrics.tile_size;
+    metrics.board_center + Vec2::new(offset_x, offset_y)
 }
 
-fn world_pos_to_square(world: Vec2, flipped: bool) -> Option<Square> {
-    let local = world - BOARD_CENTER;
-    let half = TILE_SIZE * 4.0;
+fn world_pos_to_square(world: Vec2, flipped: bool, metrics: &BoardMetrics) -> Option<Square> {
+    let local = world - metrics.board_center;
+    let half = metrics.tile_size * 4.0;
     if local.x < -half || local.x >= half || local.y < -half || local.y >= half {
         return None;
     }
-    let col = ((local.x + half) / TILE_SIZE).floor() as i32;
-    let row = ((local.y + half) / TILE_SIZE).floor() as i32;
+    let col = ((local.x + half) / metrics.tile_size).floor() as i32;
+    let row = ((local.y + half) / metrics.tile_size).floor() as i32;
     if !(0..8).contains(&col) || !(0..8).contains(&row) {
         return None;
     }
     let file_idx = if flipped { 7 - col } else { col } as u32;
     let rank_idx = if flipped { 7 - row } else { row } as u32;
-    let file = File::new(file_idx);
-    let rank = Rank::new(rank_idx);
-    Some(Square::from_coords(file, rank))
+    Some(Square::from_coords(File::new(file_idx), Rank::new(rank_idx)))
 }
 
-fn setup_board_2d(mut commands: Commands, session: Res<GameSession>) {
+fn setup_board_2d(
+    mut commands: Commands,
+    windows: Query<&Window>,
+    session: Res<GameSession>,
+    mut metrics: ResMut<BoardMetrics>,
+) {
+    if let Ok(win) = windows.single() {
+        *metrics = BoardMetrics::compute(win.width(), win.height(), session.sidebar_collapsed);
+    }
     let flipped = session.board_flipped();
-    let board_px = TILE_SIZE * 8.0;
+    let tile = metrics.tile_size;
+    let board_px = tile * 8.0;
 
     // Marco exterior de madera nativa oscura
     commands.spawn((
@@ -69,7 +93,8 @@ fn setup_board_2d(mut commands: Commands, session: Res<GameSession>) {
             custom_size: Some(Vec2::splat(board_px + 54.0)),
             ..default()
         },
-        Transform::from_xyz(BOARD_CENTER.x, BOARD_CENTER.y, 0.0),
+        Transform::from_xyz(metrics.board_center.x, metrics.board_center.y, 0.0),
+        BoardFrame,
         DespawnOnExit(AppState::Playing),
     ));
 
@@ -80,7 +105,8 @@ fn setup_board_2d(mut commands: Commands, session: Res<GameSession>) {
             custom_size: Some(Vec2::splat(board_px + 10.0)),
             ..default()
         },
-        Transform::from_xyz(BOARD_CENTER.x, BOARD_CENTER.y, 0.1),
+        Transform::from_xyz(metrics.board_center.x, metrics.board_center.y, 0.1),
+        BoardTrim,
         DespawnOnExit(AppState::Playing),
     ));
 
@@ -90,25 +116,24 @@ fn setup_board_2d(mut commands: Commands, session: Res<GameSession>) {
     for rank_i in 0..8u32 {
         for file_i in 0..8u32 {
             let sq = Square::from_coords(File::new(file_i), Rank::new(rank_i));
-            let pos = square_world_pos(sq, flipped);
+            let pos = square_world_pos(sq, flipped, &metrics);
             let is_light = (file_i + rank_i) % 2 == 1;
 
-            // Casilla base
             commands.spawn((
                 Sprite {
                     color: if is_light { light_sq } else { dark_sq },
-                    custom_size: Some(Vec2::splat(TILE_SIZE)),
+                    custom_size: Some(Vec2::splat(tile)),
                     ..default()
                 },
                 Transform::from_xyz(pos.x, pos.y, 0.5),
+                BaseSquare(sq),
                 DespawnOnExit(AppState::Playing),
             ));
 
-            // Capa de resaltado (transparente por defecto)
             commands.spawn((
                 Sprite {
                     color: Color::NONE,
-                    custom_size: Some(Vec2::splat(TILE_SIZE)),
+                    custom_size: Some(Vec2::splat(tile)),
                     ..default()
                 },
                 Transform::from_xyz(pos.x, pos.y, 1.0),
@@ -116,11 +141,10 @@ fn setup_board_2d(mut commands: Commands, session: Res<GameSession>) {
                 DespawnOnExit(AppState::Playing),
             ));
 
-            // Indicador de movimiento válido
             commands.spawn((
                 Sprite {
                     color: Color::NONE,
-                    custom_size: Some(Vec2::splat(22.0)),
+                    custom_size: Some(Vec2::splat(tile * 0.28)),
                     ..default()
                 },
                 Transform::from_xyz(pos.x, pos.y, 3.0),
@@ -130,9 +154,8 @@ fn setup_board_2d(mut commands: Commands, session: Res<GameSession>) {
         }
     }
 
-    // Coordenadas A-H y 1-8 en el marco
     let coord_color = TextColor(Color::srgb(0.90, 0.82, 0.68));
-    let coord_font = TextFont::from_font_size(14.0);
+    let coord_font = ui_font(14.0);
     for idx in 0..8 {
         let file_char = if flipped {
             (b'H' - idx as u8) as char
@@ -145,25 +168,93 @@ fn setup_board_2d(mut commands: Commands, session: Res<GameSession>) {
             (b'1' + idx as u8) as char
         };
 
-        let col_x = BOARD_CENTER.x + (idx as f32 - 3.5) * TILE_SIZE;
-        let bottom_y = BOARD_CENTER.y - board_px * 0.5 - 15.0;
+        let col_x = metrics.board_center.x + (idx as f32 - 3.5) * tile;
+        let bottom_y = metrics.board_center.y - board_px * 0.5 - 15.0;
         commands.spawn((
             Text2d::new(file_char.to_string()),
             coord_font.clone(),
             coord_color,
             Transform::from_xyz(col_x, bottom_y, 1.0),
+            CoordLabel { is_file: true, idx },
             DespawnOnExit(AppState::Playing),
         ));
 
-        let row_y = BOARD_CENTER.y + (idx as f32 - 3.5) * TILE_SIZE;
-        let left_x = BOARD_CENTER.x - board_px * 0.5 - 16.0;
+        let row_y = metrics.board_center.y + (idx as f32 - 3.5) * tile;
+        let left_x = metrics.board_center.x - board_px * 0.5 - 16.0;
         commands.spawn((
             Text2d::new(rank_char.to_string()),
             coord_font.clone(),
             coord_color,
             Transform::from_xyz(left_x, row_y, 1.0),
+            CoordLabel { is_file: false, idx },
             DespawnOnExit(AppState::Playing),
         ));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_board_metrics(
+    windows: Query<&Window>,
+    mut session: ResMut<GameSession>,
+    mut metrics: ResMut<BoardMetrics>,
+    mut frame_q: Query<(&mut Sprite, &mut Transform), (With<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
+    mut trim_q: Query<(&mut Sprite, &mut Transform), (With<BoardTrim>, Without<BoardFrame>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
+    mut base_q: Query<(&BaseSquare, &mut Sprite, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
+    mut hl_q: Query<(&SquareHighlight, &mut Sprite, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<MoveDot>, Without<CoordLabel>)>,
+    mut dot_q: Query<(&MoveDot, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<CoordLabel>)>,
+    mut coord_q: Query<(&CoordLabel, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>)>,
+) {
+    let Ok(win) = windows.single() else {
+        return;
+    };
+    let next = BoardMetrics::compute(win.width(), win.height(), session.sidebar_collapsed);
+    if (next.tile_size - metrics.tile_size).abs() < 0.5
+        && (next.board_center - metrics.board_center).length() < 0.5
+        && (next.sidebar_width - metrics.sidebar_width).abs() < 0.5
+    {
+        return;
+    }
+
+    *metrics = next;
+    session.board_dirty = true;
+    session.hud_dirty = true;
+
+    let tile = metrics.tile_size;
+    let board_px = tile * 8.0;
+    let flipped = session.board_flipped();
+
+    if let Ok((mut sp, mut tf)) = frame_q.single_mut() {
+        sp.custom_size = Some(Vec2::splat(board_px + 54.0));
+        tf.translation = Vec3::new(metrics.board_center.x, metrics.board_center.y, 0.0);
+    }
+    if let Ok((mut sp, mut tf)) = trim_q.single_mut() {
+        sp.custom_size = Some(Vec2::splat(board_px + 10.0));
+        tf.translation = Vec3::new(metrics.board_center.x, metrics.board_center.y, 0.1);
+    }
+    for (sq, mut sp, mut tf) in &mut base_q {
+        let pos = square_world_pos(sq.0, flipped, &metrics);
+        sp.custom_size = Some(Vec2::splat(tile));
+        tf.translation = Vec3::new(pos.x, pos.y, 0.5);
+    }
+    for (hl, mut sp, mut tf) in &mut hl_q {
+        let pos = square_world_pos(hl.0, flipped, &metrics);
+        sp.custom_size = Some(Vec2::splat(tile));
+        tf.translation = Vec3::new(pos.x, pos.y, 1.0);
+    }
+    for (dot, mut tf) in &mut dot_q {
+        let pos = square_world_pos(dot.0, flipped, &metrics);
+        tf.translation = Vec3::new(pos.x, pos.y, 3.0);
+    }
+    for (coord, mut tf) in &mut coord_q {
+        if coord.is_file {
+            let col_x = metrics.board_center.x + (coord.idx as f32 - 3.5) * tile;
+            let bottom_y = metrics.board_center.y - board_px * 0.5 - 15.0;
+            tf.translation = Vec3::new(col_x, bottom_y, 1.0);
+        } else {
+            let row_y = metrics.board_center.y + (coord.idx as f32 - 3.5) * tile;
+            let left_x = metrics.board_center.x - board_px * 0.5 - 16.0;
+            tf.translation = Vec3::new(left_x, row_y, 1.0);
+        }
     }
 }
 
@@ -171,6 +262,7 @@ fn handle_board_clicks(
     mouse: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window>,
     camera_q: Query<(&Camera, &GlobalTransform)>,
+    metrics: Res<BoardMetrics>,
     mut session: ResMut<GameSession>,
 ) {
     if !mouse.just_pressed(MouseButton::Left) || !session.is_human_turn() {
@@ -191,7 +283,7 @@ fn handle_board_clicks(
     };
 
     let flipped = session.board_flipped();
-    let Some(clicked_sq) = world_pos_to_square(world_pos, flipped) else {
+    let Some(clicked_sq) = world_pos_to_square(world_pos, flipped, &metrics) else {
         return;
     };
 
@@ -206,7 +298,6 @@ fn handle_board_clicks(
             return;
         }
 
-        // Si el clic corresponde a un destino legal de la pieza seleccionada
         if session.legal_targets.contains(&clicked_sq) {
             if session.game.is_promotion_move(selected_sq, clicked_sq) {
                 session.pending_promotion = Some((selected_sq, clicked_sq));
@@ -224,7 +315,6 @@ fn handle_board_clicks(
         }
     }
 
-    // Si hizo clic en una pieza propia, seleccionarla
     if let Some(piece) = session.game.piece_at(clicked_sq) {
         if piece.color == turn {
             session.selected = Some(clicked_sq);
@@ -235,7 +325,6 @@ fn handle_board_clicks(
         }
     }
 
-    // Clic en casilla vacía no válida: limpiar selección
     if session.selected.is_some() {
         session.selected = None;
         session.legal_targets.clear();
@@ -247,6 +336,7 @@ fn handle_board_clicks(
 fn sync_board_view(
     mut commands: Commands,
     mut session: ResMut<GameSession>,
+    metrics: Res<BoardMetrics>,
     sprites: Res<PieceSprites>,
     piece_q: Query<Entity, With<BoardPieceEntity>>,
     mut highlight_q: Query<(&SquareHighlight, &mut Sprite), Without<MoveDot>>,
@@ -258,20 +348,20 @@ fn sync_board_view(
     session.board_dirty = false;
 
     let flipped = session.board_flipped();
+    let tile = metrics.tile_size;
 
-    // Re-sincronizar piezas en el tablero
     for entity in &piece_q {
         commands.entity(entity).despawn();
     }
 
     for (sq, piece) in session.game.board_pieces() {
         let faction = session.faction_for(piece.color);
-        let pos = square_world_pos(sq, flipped);
+        let pos = square_world_pos(sq, flipped, &metrics);
         let handle = sprites.get(faction, piece.role);
         commands.spawn((
             Sprite {
                 image: handle,
-                custom_size: Some(Vec2::splat(TILE_SIZE * 0.88)),
+                custom_size: Some(Vec2::splat(tile * 0.88)),
                 ..default()
             },
             Transform::from_xyz(pos.x, pos.y, 2.0),
@@ -280,7 +370,6 @@ fn sync_board_view(
         ));
     }
 
-    // Identificar casilla del rey en jaque si aplica
     let checked_king_sq = match session.game.status() {
         GameStatus::Check(check_color) => session
             .game
@@ -319,11 +408,11 @@ fn sync_board_view(
         let sq = dot.0;
         if session.legal_targets.contains(&sq) {
             if session.game.piece_at(sq).is_some() {
-                sprite.color = Color::srgba(0.88, 0.28, 0.22, 0.82);
-                sprite.custom_size = Some(Vec2::splat(26.0));
+                sprite.color = Color::srgba(0.88, 0.28, 0.22, 0.84);
+                sprite.custom_size = Some(Vec2::splat(tile * 0.34));
             } else {
-                sprite.color = Color::srgba(0.18, 0.75, 0.45, 0.78);
-                sprite.custom_size = Some(Vec2::splat(20.0));
+                sprite.color = Color::srgba(0.18, 0.75, 0.45, 0.80);
+                sprite.custom_size = Some(Vec2::splat(tile * 0.25));
             }
         } else {
             sprite.color = Color::NONE;

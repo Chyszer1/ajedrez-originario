@@ -7,6 +7,9 @@ use chess_core::{Faction, Role};
 #[derive(Resource)]
 pub struct PieceSprites {
     handles: HashMap<(Faction, Role), Handle<Image>>,
+    crests: HashMap<Faction, Handle<Image>>,
+    app_logo: Handle<Image>,
+    app_icon_rgba: (Vec<u8>, u32, u32),
 }
 
 impl PieceSprites {
@@ -16,6 +19,33 @@ impl PieceSprites {
             .cloned()
             .expect("sprite registered for faction and role")
     }
+
+    pub fn crest(&self, faction: Faction) -> Handle<Image> {
+        self.crests
+            .get(&faction)
+            .cloned()
+            .expect("crest registered for faction")
+    }
+
+    pub fn app_logo(&self) -> Handle<Image> {
+        self.app_logo.clone()
+    }
+
+    pub fn app_icon_rgba(&self) -> (&[u8], u32, u32) {
+        (&self.app_icon_rgba.0, self.app_icon_rgba.1, self.app_icon_rgba.2)
+    }
+}
+
+fn decode_png(bytes: &[u8]) -> Image {
+    Image::from_buffer(
+        bytes,
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::linear(),
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+    .expect("embedded Canva PNG sprite should decode cleanly")
 }
 
 impl FromWorld for PieceSprites {
@@ -38,18 +68,30 @@ impl FromWorld for PieceSprites {
         let mut images = world.resource_mut::<Assets<Image>>();
         let mut handles = HashMap::with_capacity(12);
         for ((faction, role), bytes) in embedded {
-            let img = Image::from_buffer(
-                bytes,
-                ImageType::Extension("png"),
-                CompressedImageFormats::NONE,
-                true,
-                ImageSampler::linear(),
-                RenderAssetUsages::RENDER_WORLD,
-            )
-            .expect("embedded Canva PNG sprite should decode cleanly");
-            handles.insert((faction, role), images.add(img));
+            handles.insert((faction, role), images.add(decode_png(bytes)));
         }
 
-        Self { handles }
+        let mut crests = HashMap::with_capacity(2);
+        crests.insert(
+            Faction::Mapuche,
+            images.add(decode_png(include_bytes!("../assets/branding/mapuche_crest.png"))),
+        );
+        crests.insert(
+            Faction::RapaNui,
+            images.add(decode_png(include_bytes!("../assets/branding/rapa_nui_crest.png"))),
+        );
+
+        let app_img = decode_png(include_bytes!("../assets/branding/app_icon.png"));
+        let width = app_img.width();
+        let height = app_img.height();
+        let rgba = app_img.data.clone().unwrap_or_default();
+        let app_logo = images.add(app_img);
+
+        Self {
+            handles,
+            crests,
+            app_logo,
+            app_icon_rgba: (rgba, width, height),
+        }
     }
 }

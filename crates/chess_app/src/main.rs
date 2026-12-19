@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
-use bevy::window::WindowResolution;
+use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode, WindowResolution};
+use bevy::winit::WINIT_WINDOWS;
 
 mod ai_runner;
 mod assets;
@@ -11,13 +12,14 @@ mod board_2d;
 mod hud;
 mod menu;
 mod state;
+mod theme;
 
 use ai_runner::AiRunnerPlugin;
 use assets::PieceSprites;
 use board_2d::Board2dPlugin;
 use hud::HudPlugin;
 use menu::MenuPlugin;
-use state::{AppState, MatchConfig};
+use state::{AppState, BoardMetrics, MatchConfig};
 
 fn resolve_assets_dir() -> String {
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -44,6 +46,38 @@ fn spawn_camera(mut commands: Commands) {
     commands.spawn(Camera2d);
 }
 
+fn set_window_icon(
+    windows: Query<Entity, With<PrimaryWindow>>,
+    sprites: Res<PieceSprites>,
+) {
+    let Ok(entity) = windows.single() else {
+        return;
+    };
+    let (rgba, width, height) = sprites.app_icon_rgba();
+    if let Ok(icon) = winit::window::Icon::from_rgba(rgba.to_vec(), width, height) {
+        WINIT_WINDOWS.with_borrow(|ww| {
+            if let Some(winit_window) = ww.get_window(entity) {
+                winit_window.set_window_icon(Some(icon));
+            }
+        });
+    }
+}
+
+fn toggle_fullscreen_hotkey(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+) {
+    if !keys.just_pressed(KeyCode::F11) {
+        return;
+    }
+    if let Ok(mut win) = windows.single_mut() {
+        win.mode = match win.mode {
+            WindowMode::Windowed => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+            _ => WindowMode::Windowed,
+        };
+    }
+}
+
 fn main() {
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.09, 0.075, 0.068)))
@@ -52,8 +86,8 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "Ajedrez Originario — Mapuche vs Rapa Nui".to_string(),
-                        resolution: WindowResolution::new(1180, 780),
-                        resizable: false,
+                        resolution: WindowResolution::new(1280, 820),
+                        resizable: true,
                         ..default()
                     }),
                     ..default()
@@ -65,8 +99,10 @@ fn main() {
         )
         .init_state::<AppState>()
         .init_resource::<MatchConfig>()
+        .init_resource::<BoardMetrics>()
         .init_resource::<PieceSprites>()
-        .add_systems(Startup, spawn_camera)
+        .add_systems(Startup, (spawn_camera, set_window_icon))
+        .add_systems(Update, toggle_fullscreen_hotkey)
         .add_plugins((MenuPlugin, Board2dPlugin, HudPlugin, AiRunnerPlugin))
         .run();
 }
