@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/chess_core",
+    "crates/chess_app",
+]
+
+[profile.dev.package.chess_core]
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 2
