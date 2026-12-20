@@ -528,6 +528,74 @@ pub fn move_to_uci(mv: &Move) -> String {
     UciMove::from_move(mv.clone(), CastlingMode::Standard).to_string()
 }
 
+/// Evalúa la mejor jugada desde `pos` y también el puntaje de una jugada específica `played_mv`
+/// desde la perspectiva del bando que mueve (`+` favorable al que mueve, `-` desfavorable).
+pub fn evaluate_move_comparison(
+    pos: &Chess,
+    played_mv: &Move,
+    depth: u8,
+) -> (Move, i32, i32) {
+    let profile = bot_profile(BotId::OraculoNeural);
+    let maximizing = pos.turn() == Color::White;
+    let mut moves: Vec<Move> = pos.legal_moves().into_iter().collect();
+    order_moves(pos, &mut moves, profile.weights);
+
+    let mut best_move = played_mv.clone();
+    let mut best_white_cp = if maximizing { i32::MIN + 1 } else { i32::MAX - 1 };
+    let mut played_white_cp = 0i32;
+
+    let q_depth = 3;
+    let mut alpha = i32::MIN + 1;
+    let mut beta = i32::MAX - 1;
+
+    // Evaluar primero todas las jugadas legales con poda alfa-beta para hallar la mejor
+    for mv in &moves {
+        let Ok(next) = pos.clone().play(mv.clone()) else {
+            continue;
+        };
+        let score = alphabeta(
+            &next,
+            depth.saturating_sub(1),
+            q_depth,
+            alpha,
+            beta,
+            !maximizing,
+            profile,
+        );
+        if maximizing {
+            if score > best_white_cp {
+                best_white_cp = score;
+                best_move = mv.clone();
+            }
+            alpha = alpha.max(best_white_cp);
+        } else {
+            if score < best_white_cp {
+                best_white_cp = score;
+                best_move = mv.clone();
+            }
+            beta = beta.min(best_white_cp);
+        }
+    }
+
+    // Si la jugada realizada es distinta a la mejor, calcular su puntaje exacto sin cortes de alpha/beta del mejor
+    if &best_move == played_mv {
+        played_white_cp = best_white_cp;
+    } else if let Ok(after_played) = pos.clone().play(played_mv.clone()) {
+        played_white_cp = alphabeta(
+            &after_played,
+            depth.saturating_sub(1),
+            q_depth,
+            i32::MIN + 1,
+            i32::MAX - 1,
+            !maximizing,
+            profile,
+        );
+    }
+
+    let sign = if maximizing { 1 } else { -1 };
+    (best_move, best_white_cp * sign, played_white_cp * sign)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

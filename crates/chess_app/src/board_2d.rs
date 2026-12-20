@@ -1,8 +1,8 @@
 use bevy::prelude::*;
-use chess_core::{File, GameStatus, Rank, Role, Square};
+use chess_core::{File, GameStatus, MoveQuality, Piece, Rank, Role, Square};
 
 use crate::assets::PieceSprites;
-use crate::state::{AppState, BoardMetrics, GameSession};
+use crate::state::{AppState, BoardMetrics, GameSession, ReviewSession};
 use crate::theme::ui_font;
 
 #[derive(Component)]
@@ -33,16 +33,23 @@ pub struct Board2dPlugin;
 
 impl Plugin for Board2dPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(AppState::Playing), setup_board_2d)
+        app.add_systems(OnEnter(AppState::Playing), setup_board_playing)
+            .add_systems(OnEnter(AppState::Review), setup_board_review)
             .add_systems(
                 Update,
                 (
-                    update_board_metrics,
+                    update_board_metrics_playing,
                     handle_board_clicks,
-                    sync_board_view,
+                    sync_board_playing,
                 )
                     .chain()
                     .run_if(in_state(AppState::Playing)),
+            )
+            .add_systems(
+                Update,
+                (update_board_metrics_review, sync_board_review)
+                    .chain()
+                    .run_if(in_state(AppState::Review)),
             );
     }
 }
@@ -73,7 +80,7 @@ fn world_pos_to_square(world: Vec2, flipped: bool, metrics: &BoardMetrics) -> Op
     Some(Square::from_coords(File::new(file_idx), Rank::new(rank_idx)))
 }
 
-fn setup_board_2d(
+fn setup_board_playing(
     mut commands: Commands,
     windows: Query<&Window>,
     session: Res<GameSession>,
@@ -82,11 +89,30 @@ fn setup_board_2d(
     if let Ok(win) = windows.single() {
         *metrics = BoardMetrics::compute(win.width(), win.height(), session.sidebar_collapsed);
     }
-    let flipped = session.board_flipped();
+    spawn_board_entities(&mut commands, &metrics, session.board_flipped(), AppState::Playing);
+}
+
+fn setup_board_review(
+    mut commands: Commands,
+    windows: Query<&Window>,
+    review: Res<ReviewSession>,
+    mut metrics: ResMut<BoardMetrics>,
+) {
+    if let Ok(win) = windows.single() {
+        *metrics = BoardMetrics::compute(win.width(), win.height(), false);
+    }
+    spawn_board_entities(&mut commands, &metrics, review.flipped, AppState::Review);
+}
+
+fn spawn_board_entities(
+    commands: &mut Commands,
+    metrics: &BoardMetrics,
+    flipped: bool,
+    scoped_state: AppState,
+) {
     let tile = metrics.tile_size;
     let board_px = tile * 8.0;
 
-    // Marco exterior de madera nativa oscura
     commands.spawn((
         Sprite {
             color: Color::srgb(0.22, 0.14, 0.09),
@@ -95,10 +121,9 @@ fn setup_board_2d(
         },
         Transform::from_xyz(metrics.board_center.x, metrics.board_center.y, 0.0),
         BoardFrame,
-        DespawnOnExit(AppState::Playing),
+        DespawnOnExit(scoped_state),
     ));
 
-    // Filete dorado interior
     commands.spawn((
         Sprite {
             color: Color::srgb(0.68, 0.50, 0.27),
@@ -107,7 +132,7 @@ fn setup_board_2d(
         },
         Transform::from_xyz(metrics.board_center.x, metrics.board_center.y, 0.1),
         BoardTrim,
-        DespawnOnExit(AppState::Playing),
+        DespawnOnExit(scoped_state),
     ));
 
     let light_sq = Color::srgb(0.92, 0.84, 0.71);
@@ -116,7 +141,7 @@ fn setup_board_2d(
     for rank_i in 0..8u32 {
         for file_i in 0..8u32 {
             let sq = Square::from_coords(File::new(file_i), Rank::new(rank_i));
-            let pos = square_world_pos(sq, flipped, &metrics);
+            let pos = square_world_pos(sq, flipped, metrics);
             let is_light = (file_i + rank_i) % 2 == 1;
 
             commands.spawn((
@@ -127,7 +152,7 @@ fn setup_board_2d(
                 },
                 Transform::from_xyz(pos.x, pos.y, 0.5),
                 BaseSquare(sq),
-                DespawnOnExit(AppState::Playing),
+                DespawnOnExit(scoped_state),
             ));
 
             commands.spawn((
@@ -138,7 +163,7 @@ fn setup_board_2d(
                 },
                 Transform::from_xyz(pos.x, pos.y, 1.0),
                 SquareHighlight(sq),
-                DespawnOnExit(AppState::Playing),
+                DespawnOnExit(scoped_state),
             ));
 
             commands.spawn((
@@ -149,7 +174,7 @@ fn setup_board_2d(
                 },
                 Transform::from_xyz(pos.x, pos.y, 3.0),
                 MoveDot(sq),
-                DespawnOnExit(AppState::Playing),
+                DespawnOnExit(scoped_state),
             ));
         }
     }
@@ -176,7 +201,7 @@ fn setup_board_2d(
             coord_color,
             Transform::from_xyz(col_x, bottom_y, 1.0),
             CoordLabel { is_file: true, idx },
-            DespawnOnExit(AppState::Playing),
+            DespawnOnExit(scoped_state),
         ));
 
         let row_y = metrics.board_center.y + (idx as f32 - 3.5) * tile;
@@ -187,13 +212,13 @@ fn setup_board_2d(
             coord_color,
             Transform::from_xyz(left_x, row_y, 1.0),
             CoordLabel { is_file: false, idx },
-            DespawnOnExit(AppState::Playing),
+            DespawnOnExit(scoped_state),
         ));
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn update_board_metrics(
+fn update_board_metrics_playing(
     windows: Query<&Window>,
     mut session: ResMut<GameSession>,
     mut metrics: ResMut<BoardMetrics>,
@@ -208,20 +233,79 @@ fn update_board_metrics(
         return;
     };
     let next = BoardMetrics::compute(win.width(), win.height(), session.sidebar_collapsed);
-    if (next.tile_size - metrics.tile_size).abs() < 0.5
-        && (next.board_center - metrics.board_center).length() < 0.5
-        && (next.sidebar_width - metrics.sidebar_width).abs() < 0.5
-    {
+    if !metrics_changed(&metrics, &next) {
         return;
     }
-
     *metrics = next;
     session.board_dirty = true;
     session.hud_dirty = true;
 
+    apply_metrics_to_board(
+        &metrics,
+        session.board_flipped(),
+        &mut frame_q,
+        &mut trim_q,
+        &mut base_q,
+        &mut hl_q,
+        &mut dot_q,
+        &mut coord_q,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_board_metrics_review(
+    windows: Query<&Window>,
+    mut review: ResMut<ReviewSession>,
+    mut metrics: ResMut<BoardMetrics>,
+    mut frame_q: Query<(&mut Sprite, &mut Transform), (With<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
+    mut trim_q: Query<(&mut Sprite, &mut Transform), (With<BoardTrim>, Without<BoardFrame>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
+    mut base_q: Query<(&BaseSquare, &mut Sprite, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
+    mut hl_q: Query<(&SquareHighlight, &mut Sprite, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<MoveDot>, Without<CoordLabel>)>,
+    mut dot_q: Query<(&MoveDot, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<CoordLabel>)>,
+    mut coord_q: Query<(&CoordLabel, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>)>,
+) {
+    let Ok(win) = windows.single() else {
+        return;
+    };
+    let next = BoardMetrics::compute(win.width(), win.height(), false);
+    if !metrics_changed(&metrics, &next) {
+        return;
+    }
+    *metrics = next;
+    review.board_dirty = true;
+    review.ui_dirty = true;
+
+    apply_metrics_to_board(
+        &metrics,
+        review.flipped,
+        &mut frame_q,
+        &mut trim_q,
+        &mut base_q,
+        &mut hl_q,
+        &mut dot_q,
+        &mut coord_q,
+    );
+}
+
+fn metrics_changed(a: &BoardMetrics, b: &BoardMetrics) -> bool {
+    (b.tile_size - a.tile_size).abs() >= 0.5
+        || (b.board_center - a.board_center).length() >= 0.5
+        || (b.sidebar_width - a.sidebar_width).abs() >= 0.5
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_metrics_to_board(
+    metrics: &BoardMetrics,
+    flipped: bool,
+    frame_q: &mut Query<(&mut Sprite, &mut Transform), (With<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
+    trim_q: &mut Query<(&mut Sprite, &mut Transform), (With<BoardTrim>, Without<BoardFrame>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
+    base_q: &mut Query<(&BaseSquare, &mut Sprite, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
+    hl_q: &mut Query<(&SquareHighlight, &mut Sprite, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<MoveDot>, Without<CoordLabel>)>,
+    dot_q: &mut Query<(&MoveDot, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<CoordLabel>)>,
+    coord_q: &mut Query<(&CoordLabel, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>)>,
+) {
     let tile = metrics.tile_size;
     let board_px = tile * 8.0;
-    let flipped = session.board_flipped();
 
     if let Ok((mut sp, mut tf)) = frame_q.single_mut() {
         sp.custom_size = Some(Vec2::splat(board_px + 54.0));
@@ -231,21 +315,21 @@ fn update_board_metrics(
         sp.custom_size = Some(Vec2::splat(board_px + 10.0));
         tf.translation = Vec3::new(metrics.board_center.x, metrics.board_center.y, 0.1);
     }
-    for (sq, mut sp, mut tf) in &mut base_q {
-        let pos = square_world_pos(sq.0, flipped, &metrics);
+    for (sq, mut sp, mut tf) in base_q.iter_mut() {
+        let pos = square_world_pos(sq.0, flipped, metrics);
         sp.custom_size = Some(Vec2::splat(tile));
         tf.translation = Vec3::new(pos.x, pos.y, 0.5);
     }
-    for (hl, mut sp, mut tf) in &mut hl_q {
-        let pos = square_world_pos(hl.0, flipped, &metrics);
+    for (hl, mut sp, mut tf) in hl_q.iter_mut() {
+        let pos = square_world_pos(hl.0, flipped, metrics);
         sp.custom_size = Some(Vec2::splat(tile));
         tf.translation = Vec3::new(pos.x, pos.y, 1.0);
     }
-    for (dot, mut tf) in &mut dot_q {
-        let pos = square_world_pos(dot.0, flipped, &metrics);
+    for (dot, mut tf) in dot_q.iter_mut() {
+        let pos = square_world_pos(dot.0, flipped, metrics);
         tf.translation = Vec3::new(pos.x, pos.y, 3.0);
     }
-    for (coord, mut tf) in &mut coord_q {
+    for (coord, mut tf) in coord_q.iter_mut() {
         if coord.is_file {
             let col_x = metrics.board_center.x + (coord.idx as f32 - 3.5) * tile;
             let bottom_y = metrics.board_center.y - board_px * 0.5 - 15.0;
@@ -333,7 +417,7 @@ fn handle_board_clicks(
     }
 }
 
-fn sync_board_view(
+fn sync_board_playing(
     mut commands: Commands,
     mut session: ResMut<GameSession>,
     metrics: Res<BoardMetrics>,
@@ -357,10 +441,9 @@ fn sync_board_view(
     for (sq, piece) in session.game.board_pieces() {
         let faction = session.faction_for(piece.color);
         let pos = square_world_pos(sq, flipped, &metrics);
-        let handle = sprites.get(faction, piece.role);
         commands.spawn((
             Sprite {
-                image: handle,
+                image: sprites.get(faction, piece.role),
                 custom_size: Some(Vec2::splat(tile * 0.88)),
                 ..default()
             },
@@ -414,6 +497,92 @@ fn sync_board_view(
                 sprite.color = Color::srgba(0.18, 0.75, 0.45, 0.80);
                 sprite.custom_size = Some(Vec2::splat(tile * 0.25));
             }
+        } else {
+            sprite.color = Color::NONE;
+        }
+    }
+}
+
+fn sync_board_review(
+    mut commands: Commands,
+    mut review: ResMut<ReviewSession>,
+    metrics: Res<BoardMetrics>,
+    sprites: Res<PieceSprites>,
+    piece_q: Query<Entity, With<BoardPieceEntity>>,
+    mut highlight_q: Query<(&SquareHighlight, &mut Sprite), Without<MoveDot>>,
+    mut dot_q: Query<(&MoveDot, &mut Sprite), Without<SquareHighlight>>,
+) {
+    if !review.board_dirty {
+        return;
+    }
+    review.board_dirty = false;
+
+    let tile = metrics.tile_size;
+    let flipped = review.flipped;
+
+    for entity in &piece_q {
+        commands.entity(entity).despawn();
+    }
+
+    let pieces: Vec<(Square, Piece)> = review
+        .boards_after
+        .get(review.current_ply)
+        .cloned()
+        .unwrap_or_default();
+
+    for (sq, piece) in pieces {
+        let faction = review.faction_for(piece.color);
+        let pos = square_world_pos(sq, flipped, &metrics);
+        commands.spawn((
+            Sprite {
+                image: sprites.get(faction, piece.role),
+                custom_size: Some(Vec2::splat(tile * 0.88)),
+                ..default()
+            },
+            Transform::from_xyz(pos.x, pos.y, 2.0),
+            BoardPieceEntity,
+            DespawnOnExit(AppState::Review),
+        ));
+    }
+
+    let played = review
+        .history
+        .get(review.current_ply)
+        .map(|r| (r.from, r.to));
+
+    let (played_color, best_pair) = if let Some(report) = &review.report {
+        if let Some(ma) = report.moves.get(review.current_ply) {
+            let rgb = ma.quality.rgb();
+            let col = Color::srgba(rgb[0], rgb[1], rgb[2], 0.48);
+            let best = if ma.quality != MoveQuality::Excelente {
+                ma.best_move_from.zip(ma.best_move_to)
+            } else {
+                None
+            };
+            (col, best)
+        } else {
+            (Color::srgba(0.92, 0.76, 0.28, 0.35), None)
+        }
+    } else {
+        (Color::srgba(0.92, 0.76, 0.28, 0.35), None)
+    };
+
+    for (hl, mut sprite) in &mut highlight_q {
+        let sq = hl.0;
+        if best_pair.is_some_and(|(bf, bt)| bf == sq || bt == sq) {
+            // Resaltado cian-esmeralda para la mejor jugada alternativa
+            sprite.color = Color::srgba(0.16, 0.82, 0.68, 0.48);
+        } else if played.is_some_and(|(pf, pt)| pf == sq || pt == sq) {
+            sprite.color = played_color;
+        } else {
+            sprite.color = Color::NONE;
+        }
+    }
+
+    for (dot, mut sprite) in &mut dot_q {
+        if best_pair.is_some_and(|(_, bt)| bt == dot.0) {
+            sprite.color = Color::srgba(0.12, 0.92, 0.72, 0.92);
+            sprite.custom_size = Some(Vec2::splat(tile * 0.26));
         } else {
             sprite.color = Color::NONE;
         }

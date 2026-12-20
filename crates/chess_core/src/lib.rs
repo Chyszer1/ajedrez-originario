@@ -1,10 +1,14 @@
 pub mod ai;
+pub mod analysis;
 pub mod bots;
 pub mod faction;
 pub mod game;
 pub mod strategies;
 
 pub use ai::{AiDifficulty, choose_best_move, choose_best_move_for_bot};
+pub use analysis::{
+    GameReviewReport, MoveAnalysis, MoveQuality, QualityCounts, analyze_game_history,
+};
 pub use bots::{BOT_PROFILES, BotId, BotProfile, DifficultyRating, bot_profile};
 pub use faction::{Faction, FactionRegistry};
 pub use game::{ChessGame, GameMode, GameStatus, MoveRecord, display_to_square};

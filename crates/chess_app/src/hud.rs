@@ -3,13 +3,14 @@ use bevy::window::{MonitorSelection, WindowMode};
 use chess_core::{Color as ChessColor, GameMode, GameStatus, Role, bot_profile};
 
 use crate::assets::PieceSprites;
-use crate::state::{AppState, BoardMetrics, GameSession, PieceSetStyle};
+use crate::state::{AppState, BoardMetrics, GameSession, PieceSetStyle, ReviewSession};
 use crate::theme::ui_font;
 
 #[derive(Component, Clone, Copy)]
 enum HudAction {
     Undo,
     Restart,
+    ReviewGame,
     BackToMenu,
     ToggleBoardFocus,
     ToggleFullscreen,
@@ -408,6 +409,9 @@ fn setup_hud(
                 .spawn((
                     Node {
                         display: Display::None,
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Stretch,
+                        row_gap: px(8.0),
                         padding: UiRect::all(px(10.0)),
                         border: UiRect::all(px(2.0)),
                         border_radius: BorderRadius::all(px(8.0)),
@@ -418,13 +422,35 @@ fn setup_hud(
                     BorderColor::all(Color::srgb(0.95, 0.78, 0.36)),
                     GameOverBanner,
                 ))
-                .with_child((
-                    Text::new(""),
-                    ui_font(15.0),
-                    TextLayout::justify(Justify::Center),
-                    TextColor(Color::WHITE),
-                    GameOverText,
-                ));
+                .with_children(|banner| {
+                    banner.spawn((
+                        Text::new(""),
+                        ui_font(15.0),
+                        TextLayout::justify(Justify::Center),
+                        TextColor(Color::WHITE),
+                        GameOverText,
+                    ));
+                    banner
+                        .spawn((
+                            Node {
+                                padding: UiRect::axes(px(10.0), px(8.0)),
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(px(1.5)),
+                                border_radius: BorderRadius::all(px(7.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.66, 0.44, 0.16)),
+                            BorderColor::all(Color::srgb(0.98, 0.84, 0.42)),
+                            HudAction::ReviewGame,
+                        ))
+                        .observe(on_hud_click)
+                        .with_child((
+                            Text::new("Analizar y Revisar Partida"),
+                            ui_font(14.0),
+                            TextLayout::justify(Justify::Center),
+                            TextColor(Color::WHITE),
+                        ));
+                });
 
             // Cambio rápido de estilo de piezas (Originarias <-> Clásicas)
             panel
@@ -509,6 +535,7 @@ fn setup_hud(
                     let buttons = [
                         (HudAction::Undo, "Deshacer"),
                         (HudAction::Restart, "Reiniciar"),
+                        (HudAction::ReviewGame, "Revisar"),
                         (HudAction::BackToMenu, "Menú"),
                     ];
                     for (action, label) in buttons {
@@ -680,6 +707,7 @@ fn setup_hud(
 fn on_hud_click(
     click: On<PointerClick>,
     actions: Query<&HudAction>,
+    mut commands: Commands,
     mut session: ResMut<GameSession>,
     mut windows: Query<&mut Window>,
     mut next_state: ResMut<NextState<AppState>>,
@@ -711,6 +739,12 @@ fn on_hud_click(
         }
         HudAction::Restart => {
             session.reset();
+        }
+        HudAction::ReviewGame => {
+            if !session.game.history().is_empty() {
+                commands.insert_resource(ReviewSession::from_game_session(&session));
+                next_state.set(AppState::Review);
+            }
         }
         HudAction::BackToMenu => {
             next_state.set(AppState::Menu);

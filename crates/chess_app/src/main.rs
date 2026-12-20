@@ -10,16 +10,21 @@ mod ai_runner;
 mod assets;
 mod board_2d;
 mod hud;
+mod local_ai;
 mod menu;
+mod review;
 mod state;
 mod strategies_ui;
 mod theme;
 
 use ai_runner::AiRunnerPlugin;
 use assets::PieceSprites;
+use bevy::tasks::AsyncComputeTaskPool;
 use board_2d::Board2dPlugin;
 use hud::HudPlugin;
+use local_ai::{LocalAiRegistry, detect_local_ai_snapshot};
 use menu::MenuPlugin;
+use review::{PendingStartupAiProbe, ReviewPlugin};
 use state::{AppState, BoardMetrics, MatchConfig};
 use strategies_ui::StrategiesUiPlugin;
 
@@ -103,14 +108,22 @@ fn main() {
         .init_resource::<MatchConfig>()
         .init_resource::<BoardMetrics>()
         .init_resource::<PieceSprites>()
-        .add_systems(Startup, (spawn_camera, set_window_icon))
+        .init_resource::<LocalAiRegistry>()
+        .add_systems(Startup, (spawn_camera, set_window_icon, start_local_ai_probe))
         .add_systems(Update, toggle_fullscreen_hotkey)
         .add_plugins((
             MenuPlugin,
             StrategiesUiPlugin,
             Board2dPlugin,
             HudPlugin,
+            ReviewPlugin,
             AiRunnerPlugin,
         ))
         .run();
+}
+
+fn start_local_ai_probe(mut commands: Commands, mut registry: ResMut<LocalAiRegistry>) {
+    registry.scanning = true;
+    let task = AsyncComputeTaskPool::get().spawn(async move { detect_local_ai_snapshot() });
+    commands.insert_resource(PendingStartupAiProbe(Some(task)));
 }

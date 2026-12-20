@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use chess_core::{
     BOT_PROFILES, BotId, ChessGame, Color, ComplexityLevel, Faction, GameMode, GamePhase,
-    HistoricalSchool, Square, StrategicStyle,
+    GameReviewReport, HistoricalSchool, MoveRecord, Piece, Square, StrategicStyle,
 };
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -10,6 +10,7 @@ pub enum AppState {
     Menu,
     Strategies,
     Playing,
+    Review,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,5 +270,55 @@ impl GameSession {
                 ..
             }
         )
+    }
+}
+
+/// Estado de la revisión post-partida al finalizar el juego.
+#[derive(Resource, Debug)]
+pub struct ReviewSession {
+    pub history: Vec<MoveRecord>,
+    /// Piezas en el tablero después de cada jugada (índice 0 = tras jugada 1).
+    pub boards_after: Vec<Vec<(Square, Piece)>>,
+    pub white_faction: Faction,
+    pub black_faction: Faction,
+    pub flipped: bool,
+    pub report: Option<GameReviewReport>,
+    pub current_ply: usize,
+    pub board_dirty: bool,
+    pub ui_dirty: bool,
+    pub ai_pending_ply: Option<usize>,
+    pub last_ai_error: Option<String>,
+}
+
+impl ReviewSession {
+    pub fn from_game_session(session: &GameSession) -> Self {
+        let mut replay = ChessGame::new();
+        let mut boards_after = Vec::with_capacity(session.game.history().len());
+        let history = session.game.history().to_vec();
+        for rec in &history {
+            let _ = replay.apply_legal_move(rec.mv.clone());
+            boards_after.push(replay.board_pieces());
+        }
+        let current_ply = history.len().saturating_sub(1);
+        Self {
+            history,
+            boards_after,
+            white_faction: session.white_faction,
+            black_faction: session.black_faction,
+            flipped: session.board_flipped(),
+            report: None,
+            current_ply,
+            board_dirty: true,
+            ui_dirty: true,
+            ai_pending_ply: None,
+            last_ai_error: None,
+        }
+    }
+
+    pub fn faction_for(&self, color: Color) -> Faction {
+        match color {
+            Color::White => self.white_faction,
+            Color::Black => self.black_faction,
+        }
     }
 }
