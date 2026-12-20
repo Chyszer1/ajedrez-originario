@@ -6,7 +6,7 @@ build = "build.rs"
 
 [dependencies]
 chess_core = { path = "../chess_core" }
-bevy = "0.20.1"
+bevy = { version = "0.20.1", features = ["system_font_discovery"] }
 winit = { version = "0.30.13", default-features = false }
 
 [build-dependencies]
