@@ -1,6 +1,6 @@
 [package]
 name = "chess_app"
-version = "0.1.0"
+version = "0.1.6"
 edition = "2024"
 build = "build.rs"
 
@@ -8,7 +8,7 @@ build = "build.rs"
 chess_core = { path = "../chess_core" }
 bevy = { version = "0.20.1", features = ["system_font_discovery"] }
 winit = { version = "0.30.13", default-features = false }
-ureq = { version = "3.6.0", default-features = false, features = ["json"] }
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls", "json", "gzip"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 

@@ -5,6 +5,9 @@ use chess_core::{BOT_PROFILES, Color as ChessColor, Faction, Role, STRATEGY_CATA
 use crate::assets::PieceSprites;
 use crate::state::{AppState, GameSession, MatchConfig, MenuModeChoice, PieceSetStyle};
 use crate::theme::ui_font;
+use crate::updater::{
+    CURRENT_VERSION, UpdateStatus, UpdaterState, trigger_update_check, trigger_update_install,
+};
 
 #[derive(Component, Clone, Copy)]
 enum MenuAction {
@@ -16,6 +19,10 @@ enum MenuAction {
     ToggleHumanColor,
     OpenStrategies,
     ToggleFullscreen,
+    CheckUpdatesNow,
+    ToggleAutoCheck,
+    ToggleAutoInstall,
+    InstallUpdateNow,
     StartGame,
 }
 
@@ -58,12 +65,36 @@ struct HumanSideLabel;
 #[derive(Component)]
 struct FullscreenMenuLabel;
 
+#[derive(Component)]
+struct UpdateStatusLabel;
+
+#[derive(Component)]
+struct AutoCheckLabel;
+
+#[derive(Component)]
+struct AutoInstallLabel;
+
+#[derive(Component)]
+struct AutoCheckBtn;
+
+#[derive(Component)]
+struct AutoInstallBtn;
+
+#[derive(Component)]
+struct InstallUpdateBtn;
+
+#[derive(Component)]
+struct InstallUpdateLabel;
+
 pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(OnEnter(AppState::Menu), setup_menu)
-            .add_systems(Update, refresh_menu_ui.run_if(in_state(AppState::Menu)));
+            .add_systems(
+                Update,
+                (refresh_menu_ui, sync_menu_update_ui).run_if(in_state(AppState::Menu)),
+            );
     }
 }
 
@@ -71,6 +102,7 @@ fn setup_menu(
     mut commands: Commands,
     sprites: Res<PieceSprites>,
     config: Res<MatchConfig>,
+    updater: Res<UpdaterState>,
 ) {
     let app_logo = sprites.app_logo();
     let mapuche_crest = sprites.crest(Faction::Mapuche);
@@ -89,8 +121,8 @@ fn setup_menu(
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                row_gap: px(10.0),
-                padding: UiRect::all(px(18.0)),
+                row_gap: px(8.0),
+                padding: UiRect::all(px(14.0)),
                 ..default()
             },
             BackgroundColor(Color::srgb(0.09, 0.075, 0.068)),
@@ -101,8 +133,8 @@ fn setup_menu(
             root.spawn((
                 ImageNode::new(app_logo),
                 Node {
-                    width: px(76.0),
-                    height: px(76.0),
+                    width: px(64.0),
+                    height: px(64.0),
                     ..default()
                 },
             ));
@@ -145,8 +177,10 @@ fn setup_menu(
                         TextColor(Color::srgb(0.95, 0.85, 0.65)),
                     ));
                     title_col.spawn((
-                        Text::new("Mapuche vs Rapa Nui  •  Piezas Clásicas  •  Bots Estratégicos"),
-                        ui_font(14.5),
+                        Text::new(format!(
+                            "Mapuche vs Rapa Nui  •  Piezas Clásicas  •  Bots Estratégicos  •  v{CURRENT_VERSION}"
+                        )),
+                        ui_font(14.0),
                         TextColor(Color::srgb(0.76, 0.68, 0.56)),
                     ));
                 });
@@ -172,11 +206,11 @@ fn setup_menu(
             // Tarjeta principal del menú
             root.spawn((
                 Node {
-                    width: px(660.0),
+                    width: px(680.0),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Stretch,
-                    row_gap: px(10.0),
-                    padding: UiRect::all(px(18.0)),
+                    row_gap: px(8.0),
+                    padding: UiRect::all(px(15.0)),
                     border: UiRect::all(px(2.0)),
                     border_radius: BorderRadius::all(px(14.0)),
                     ..default()
@@ -480,6 +514,137 @@ fn setup_menu(
                     ));
                 });
 
+                // Panel de actualizaciones desde GitHub
+                card.spawn((
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(6.0),
+                        padding: UiRect::all(px(9.0)),
+                        border: UiRect::all(px(1.5)),
+                        border_radius: BorderRadius::all(px(8.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.11, 0.09, 0.08)),
+                    BorderColor::all(Color::srgb(0.38, 0.29, 0.20)),
+                ))
+                .with_children(|upd| {
+                    upd.spawn((
+                        Text::new(updater.status_line()),
+                        ui_font(12.5),
+                        TextColor(Color::srgb(0.90, 0.84, 0.72)),
+                        UpdateStatusLabel,
+                    ));
+                    upd.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: px(7.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        row.spawn((
+                            Node {
+                                padding: UiRect::axes(px(10.0), px(5.0)),
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(px(1.2)),
+                                border_radius: BorderRadius::all(px(6.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.22, 0.17, 0.13)),
+                            BorderColor::all(Color::srgb(0.56, 0.43, 0.27)),
+                            MenuAction::CheckUpdatesNow,
+                        ))
+                        .observe(on_menu_click)
+                        .with_child((
+                            Text::new("Buscar actualizaciones"),
+                            ui_font(12.0),
+                            TextColor(Color::srgb(0.95, 0.89, 0.78)),
+                        ));
+
+                        let check_on = updater.prefs.auto_check_on_startup;
+                        row.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                padding: UiRect::axes(px(8.0), px(5.0)),
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(px(1.2)),
+                                border_radius: BorderRadius::all(px(6.0)),
+                                ..default()
+                            },
+                            BackgroundColor(if check_on {
+                                Color::srgb(0.20, 0.29, 0.19)
+                            } else {
+                                Color::srgb(0.18, 0.15, 0.13)
+                            }),
+                            BorderColor::all(if check_on {
+                                Color::srgb(0.46, 0.72, 0.42)
+                            } else {
+                                Color::srgb(0.38, 0.30, 0.22)
+                            }),
+                            MenuAction::ToggleAutoCheck,
+                            AutoCheckBtn,
+                        ))
+                        .observe(on_menu_click)
+                        .with_child((
+                            Text::new(auto_check_text(check_on)),
+                            ui_font(12.0),
+                            TextColor(Color::srgb(0.92, 0.90, 0.82)),
+                            AutoCheckLabel,
+                        ));
+
+                        let auto_on = updater.prefs.auto_install;
+                        row.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                padding: UiRect::axes(px(8.0), px(5.0)),
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(px(1.2)),
+                                border_radius: BorderRadius::all(px(6.0)),
+                                ..default()
+                            },
+                            BackgroundColor(if auto_on {
+                                Color::srgb(0.20, 0.29, 0.19)
+                            } else {
+                                Color::srgb(0.18, 0.15, 0.13)
+                            }),
+                            BorderColor::all(if auto_on {
+                                Color::srgb(0.46, 0.72, 0.42)
+                            } else {
+                                Color::srgb(0.38, 0.30, 0.22)
+                            }),
+                            MenuAction::ToggleAutoInstall,
+                            AutoInstallBtn,
+                        ))
+                        .observe(on_menu_click)
+                        .with_child((
+                            Text::new(auto_install_text(auto_on)),
+                            ui_font(12.0),
+                            TextColor(Color::srgb(0.92, 0.90, 0.82)),
+                            AutoInstallLabel,
+                        ));
+
+                        row.spawn((
+                            Node {
+                                display: Display::None,
+                                padding: UiRect::axes(px(10.0), px(5.0)),
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(px(1.5)),
+                                border_radius: BorderRadius::all(px(6.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.16, 0.45, 0.28)),
+                            BorderColor::all(Color::srgb(0.42, 0.86, 0.56)),
+                            MenuAction::InstallUpdateNow,
+                            InstallUpdateBtn,
+                        ))
+                        .observe(on_menu_click)
+                        .with_child((
+                            Text::new("Actualizar ahora"),
+                            ui_font(12.0),
+                            TextColor(Color::WHITE),
+                            InstallUpdateLabel,
+                        ));
+                    });
+                });
+
                 // Botón iniciar partida
                 card.spawn((
                     Node {
@@ -509,6 +674,7 @@ fn on_menu_click(
     click: On<PointerClick>,
     actions: Query<&MenuAction>,
     mut config: ResMut<MatchConfig>,
+    mut updater: ResMut<UpdaterState>,
     mut windows: Query<&mut Window>,
     mut commands: Commands,
     mut next_state: ResMut<NextState<AppState>>,
@@ -545,9 +711,120 @@ fn on_menu_click(
                 };
             }
         }
+        MenuAction::CheckUpdatesNow => {
+            trigger_update_check(&mut commands, &mut updater);
+        }
+        MenuAction::ToggleAutoCheck => {
+            updater.toggle_auto_check();
+        }
+        MenuAction::ToggleAutoInstall => {
+            updater.toggle_auto_install();
+            if updater.prefs.auto_install {
+                if let Some(info) = updater.available_release().cloned() {
+                    trigger_update_install(&mut commands, &mut updater, info);
+                }
+            }
+        }
+        MenuAction::InstallUpdateNow => {
+            if let Some(info) = updater.available_release().cloned() {
+                trigger_update_install(&mut commands, &mut updater, info);
+            }
+        }
         MenuAction::StartGame => {
             commands.insert_resource(GameSession::from_config(&config));
             next_state.set(AppState::Playing);
+        }
+    }
+}
+
+fn auto_check_text(on: bool) -> &'static str {
+    if on {
+        "Al iniciar: Sí"
+    } else {
+        "Al iniciar: No"
+    }
+}
+
+fn auto_install_text(on: bool) -> &'static str {
+    if on {
+        "Auto-actualizar: Sí"
+    } else {
+        "Auto-actualizar: No"
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn sync_menu_update_ui(
+    updater: Res<UpdaterState>,
+    mut texts: ParamSet<(
+        Query<&mut Text, With<UpdateStatusLabel>>,
+        Query<&mut Text, With<AutoCheckLabel>>,
+        Query<&mut Text, With<AutoInstallLabel>>,
+        Query<&mut Text, With<InstallUpdateLabel>>,
+    )>,
+    mut check_btn_q: Query<
+        (&mut BackgroundColor, &mut BorderColor),
+        (With<AutoCheckBtn>, Without<AutoInstallBtn>),
+    >,
+    mut auto_btn_q: Query<
+        (&mut BackgroundColor, &mut BorderColor),
+        (With<AutoInstallBtn>, Without<AutoCheckBtn>),
+    >,
+    mut install_btn_q: Query<&mut Node, With<InstallUpdateBtn>>,
+) {
+    if !updater.is_changed() {
+        return;
+    }
+
+    if let Ok(mut txt) = texts.p0().single_mut() {
+        txt.0 = updater.status_line();
+    }
+    if let Ok(mut txt) = texts.p1().single_mut() {
+        txt.0 = auto_check_text(updater.prefs.auto_check_on_startup).to_string();
+    }
+    if let Ok(mut txt) = texts.p2().single_mut() {
+        txt.0 = auto_install_text(updater.prefs.auto_install).to_string();
+    }
+
+    let toggle_colors = |on: bool| -> (BackgroundColor, BorderColor) {
+        if on {
+            (
+                BackgroundColor(Color::srgb(0.20, 0.29, 0.19)),
+                BorderColor::all(Color::srgb(0.46, 0.72, 0.42)),
+            )
+        } else {
+            (
+                BackgroundColor(Color::srgb(0.18, 0.15, 0.13)),
+                BorderColor::all(Color::srgb(0.38, 0.30, 0.22)),
+            )
+        }
+    };
+
+    if let Ok((mut bg, mut bd)) = check_btn_q.single_mut() {
+        let (nbg, nbd) = toggle_colors(updater.prefs.auto_check_on_startup);
+        *bg = nbg;
+        *bd = nbd;
+    }
+    if let Ok((mut bg, mut bd)) = auto_btn_q.single_mut() {
+        let (nbg, nbd) = toggle_colors(updater.prefs.auto_install);
+        *bg = nbg;
+        *bd = nbd;
+    }
+
+    let avail_tag = match &updater.status {
+        UpdateStatus::Available(info) => Some(info.tag_name.clone()),
+        _ => None,
+    };
+    if let Ok(mut node) = install_btn_q.single_mut() {
+        node.display = if avail_tag.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if let Some(tag) = avail_tag {
+        if let Ok(mut txt) = texts.p3().single_mut() {
+            txt.0 = format!("Actualizar a {tag}");
         }
     }
 }

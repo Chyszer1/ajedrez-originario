@@ -16,6 +16,7 @@ mod review;
 mod state;
 mod strategies_ui;
 mod theme;
+mod updater;
 
 use ai_runner::AiRunnerPlugin;
 use assets::PieceSprites;
@@ -27,6 +28,7 @@ use menu::MenuPlugin;
 use review::{PendingStartupAiProbe, ReviewPlugin};
 use state::{AppState, BoardMetrics, MatchConfig};
 use strategies_ui::StrategiesUiPlugin;
+use updater::UpdaterPlugin;
 
 fn resolve_assets_dir() -> String {
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -117,6 +119,7 @@ fn main() {
             Board2dPlugin,
             HudPlugin,
             ReviewPlugin,
+            UpdaterPlugin,
             AiRunnerPlugin,
         ))
         .run();
