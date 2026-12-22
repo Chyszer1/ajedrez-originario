@@ -1,12 +1,49 @@
+use std::f32::consts::PI;
+
 use bevy::prelude::*;
-use chess_core::{File, GameStatus, MoveQuality, Piece, Rank, Role, Square};
+use chess_core::{Color as ChessColor, File, GameStatus, MoveQuality, Piece, Rank, Role, Square};
 
 use crate::assets::PieceSprites;
+use crate::sound::{ChessSoundEvent, sound_for_move};
 use crate::state::{AppState, BoardMetrics, GameSession, ReviewSession};
 use crate::theme::ui_font;
 
 #[derive(Component)]
 struct BoardPieceEntity;
+
+#[derive(Component)]
+struct PieceSlideAnim {
+    start: Vec2,
+    target: Vec2,
+    elapsed: f32,
+    duration: f32,
+    base_size: f32,
+}
+
+#[derive(Component)]
+struct EvalBarFrame;
+
+#[derive(Component)]
+struct EvalBarBg;
+
+#[derive(Component)]
+struct EvalBarFill;
+
+#[derive(Component)]
+struct EvalBarScore;
+
+#[derive(Resource)]
+struct EvalBarAnim {
+    current_white_pct: f32,
+}
+
+impl Default for EvalBarAnim {
+    fn default() -> Self {
+        Self {
+            current_white_pct: 0.5,
+        }
+    }
+}
 
 #[derive(Component)]
 struct BoardFrame;
@@ -33,7 +70,8 @@ pub struct Board2dPlugin;
 
 impl Plugin for Board2dPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(AppState::Playing), setup_board_playing)
+        app.init_resource::<EvalBarAnim>()
+            .add_systems(OnEnter(AppState::Playing), setup_board_playing)
             .add_systems(OnEnter(AppState::Review), setup_board_review)
             .add_systems(
                 Update,
@@ -41,13 +79,20 @@ impl Plugin for Board2dPlugin {
                     update_board_metrics_playing,
                     handle_board_clicks,
                     sync_board_playing,
+                    animate_board_pieces,
+                    sync_eval_bar_playing,
                 )
                     .chain()
                     .run_if(in_state(AppState::Playing)),
             )
             .add_systems(
                 Update,
-                (update_board_metrics_review, sync_board_review)
+                (
+                    update_board_metrics_review,
+                    sync_board_review,
+                    animate_board_pieces,
+                    sync_eval_bar_review,
+                )
                     .chain()
                     .run_if(in_state(AppState::Review)),
             );
@@ -85,10 +130,12 @@ fn setup_board_playing(
     windows: Query<&Window>,
     session: Res<GameSession>,
     mut metrics: ResMut<BoardMetrics>,
+    mut eval_anim: ResMut<EvalBarAnim>,
 ) {
     if let Ok(win) = windows.single() {
         *metrics = BoardMetrics::compute(win.width(), win.height(), session.sidebar_collapsed);
     }
+    eval_anim.current_white_pct = 0.5;
     spawn_board_entities(&mut commands, &metrics, session.board_flipped(), AppState::Playing);
 }
 
@@ -97,10 +144,12 @@ fn setup_board_review(
     windows: Query<&Window>,
     review: Res<ReviewSession>,
     mut metrics: ResMut<BoardMetrics>,
+    mut eval_anim: ResMut<EvalBarAnim>,
 ) {
     if let Ok(win) = windows.single() {
         *metrics = BoardMetrics::compute(win.width(), win.height(), false);
     }
+    eval_anim.current_white_pct = 0.5;
     spawn_board_entities(&mut commands, &metrics, review.flipped, AppState::Review);
 }
 
@@ -215,6 +264,48 @@ fn spawn_board_entities(
             DespawnOnExit(scoped_state),
         ));
     }
+
+    // Barra de evaluación vertical a la izquierda del tablero
+    let bar_x = metrics.board_center.x - board_px * 0.5 - 46.0;
+    let bar_y = metrics.board_center.y;
+    commands.spawn((
+        Sprite {
+            color: Color::srgb(0.45, 0.34, 0.21),
+            custom_size: Some(Vec2::new(20.0, board_px + 6.0)),
+            ..default()
+        },
+        Transform::from_xyz(bar_x, bar_y, 0.5),
+        EvalBarFrame,
+        DespawnOnExit(scoped_state),
+    ));
+    commands.spawn((
+        Sprite {
+            color: Color::srgb(0.11, 0.10, 0.10),
+            custom_size: Some(Vec2::new(14.0, board_px)),
+            ..default()
+        },
+        Transform::from_xyz(bar_x, bar_y, 0.8),
+        EvalBarBg,
+        DespawnOnExit(scoped_state),
+    ));
+    commands.spawn((
+        Sprite {
+            color: Color::srgb(0.93, 0.88, 0.77),
+            custom_size: Some(Vec2::new(14.0, board_px * 0.5)),
+            ..default()
+        },
+        Transform::from_xyz(bar_x, bar_y - board_px * 0.25, 1.2),
+        EvalBarFill,
+        DespawnOnExit(scoped_state),
+    ));
+    commands.spawn((
+        Text2d::new("0.0"),
+        ui_font(12.5),
+        TextColor(Color::srgb(0.92, 0.86, 0.74)),
+        Transform::from_xyz(bar_x, bar_y + board_px * 0.5 + 15.0, 1.5),
+        EvalBarScore,
+        DespawnOnExit(scoped_state),
+    ));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -348,6 +439,7 @@ fn handle_board_clicks(
     camera_q: Query<(&Camera, &GlobalTransform)>,
     metrics: Res<BoardMetrics>,
     mut session: ResMut<GameSession>,
+    mut sound_writer: MessageWriter<ChessSoundEvent>,
 ) {
     if !mouse.just_pressed(MouseButton::Left) || !session.is_human_turn() {
         return;
@@ -390,6 +482,15 @@ fn handle_board_clicks(
                 return;
             }
             if session.game.try_make_move(selected_sq, clicked_sq, None).is_ok() {
+                let status = session.game.status();
+                if let Some(last) = session.game.last_move() {
+                    sound_writer.write(sound_for_move(
+                        &last.san,
+                        last.captured.is_some(),
+                        &status,
+                    ));
+                }
+                session.animate_last_move = true;
                 session.selected = None;
                 session.legal_targets.clear();
                 session.board_dirty = true;
@@ -430,9 +531,16 @@ fn sync_board_playing(
         return;
     }
     session.board_dirty = false;
+    let should_animate = session.animate_last_move;
+    session.animate_last_move = false;
 
     let flipped = session.board_flipped();
     let tile = metrics.tile_size;
+    let anim_pair = if should_animate {
+        session.game.last_move().map(|m| (m.from, m.to))
+    } else {
+        None
+    };
 
     for entity in &piece_q {
         commands.entity(entity).despawn();
@@ -441,10 +549,34 @@ fn sync_board_playing(
     for (sq, piece) in session.game.board_pieces() {
         let faction = session.faction_for(piece.color);
         let pos = square_world_pos(sq, flipped, &metrics);
+        let base_size = tile * 0.88;
+        if let Some((from_sq, to_sq)) = anim_pair {
+            if sq == to_sq && from_sq != to_sq {
+                let start = square_world_pos(from_sq, flipped, &metrics);
+                commands.spawn((
+                    Sprite {
+                        image: sprites.get(faction, piece.role),
+                        custom_size: Some(Vec2::splat(base_size)),
+                        ..default()
+                    },
+                    Transform::from_xyz(start.x, start.y, 4.0),
+                    BoardPieceEntity,
+                    PieceSlideAnim {
+                        start,
+                        target: pos,
+                        elapsed: 0.0,
+                        duration: 0.14,
+                        base_size,
+                    },
+                    DespawnOnExit(AppState::Playing),
+                ));
+                continue;
+            }
+        }
         commands.spawn((
             Sprite {
                 image: sprites.get(faction, piece.role),
-                custom_size: Some(Vec2::splat(tile * 0.88)),
+                custom_size: Some(Vec2::splat(base_size)),
                 ..default()
             },
             Transform::from_xyz(pos.x, pos.y, 2.0),
@@ -516,9 +648,16 @@ fn sync_board_review(
         return;
     }
     review.board_dirty = false;
+    let should_animate = review.animate_ply;
+    review.animate_ply = false;
 
     let tile = metrics.tile_size;
     let flipped = review.flipped;
+    let anim_pair = if should_animate {
+        review.history.get(review.current_ply).map(|r| (r.from, r.to))
+    } else {
+        None
+    };
 
     for entity in &piece_q {
         commands.entity(entity).despawn();
@@ -533,10 +672,34 @@ fn sync_board_review(
     for (sq, piece) in pieces {
         let faction = review.faction_for(piece.color);
         let pos = square_world_pos(sq, flipped, &metrics);
+        let base_size = tile * 0.88;
+        if let Some((from_sq, to_sq)) = anim_pair {
+            if sq == to_sq && from_sq != to_sq {
+                let start = square_world_pos(from_sq, flipped, &metrics);
+                commands.spawn((
+                    Sprite {
+                        image: sprites.get(faction, piece.role),
+                        custom_size: Some(Vec2::splat(base_size)),
+                        ..default()
+                    },
+                    Transform::from_xyz(start.x, start.y, 4.0),
+                    BoardPieceEntity,
+                    PieceSlideAnim {
+                        start,
+                        target: pos,
+                        elapsed: 0.0,
+                        duration: 0.14,
+                        base_size,
+                    },
+                    DespawnOnExit(AppState::Review),
+                ));
+                continue;
+            }
+        }
         commands.spawn((
             Sprite {
                 image: sprites.get(faction, piece.role),
-                custom_size: Some(Vec2::splat(tile * 0.88)),
+                custom_size: Some(Vec2::splat(base_size)),
                 ..default()
             },
             Transform::from_xyz(pos.x, pos.y, 2.0),
@@ -585,6 +748,150 @@ fn sync_board_review(
             sprite.custom_size = Some(Vec2::splat(tile * 0.26));
         } else {
             sprite.color = Color::NONE;
+        }
+    }
+}
+
+fn animate_board_pieces(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut q: Query<(Entity, &mut Transform, &mut Sprite, &mut PieceSlideAnim)>,
+) {
+    let dt = time.delta_secs();
+    for (ent, mut tf, mut sprite, mut anim) in &mut q {
+        anim.elapsed += dt;
+        let t = (anim.elapsed / anim.duration).clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let pos = anim.start.lerp(anim.target, ease);
+        let scale = 1.0 + 0.08 * (t * PI).sin();
+        sprite.custom_size = Some(Vec2::splat(anim.base_size * scale));
+
+        if t >= 1.0 {
+            tf.translation = Vec3::new(anim.target.x, anim.target.y, 2.0);
+            sprite.custom_size = Some(Vec2::splat(anim.base_size));
+            commands.entity(ent).remove::<PieceSlideAnim>();
+        } else {
+            tf.translation = Vec3::new(pos.x, pos.y, 4.0);
+        }
+    }
+}
+
+fn sync_eval_bar_playing(
+    time: Res<Time>,
+    metrics: Res<BoardMetrics>,
+    session: Res<GameSession>,
+    mut anim: ResMut<EvalBarAnim>,
+    frame_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
+    bg_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarBg>, Without<EvalBarFrame>, Without<EvalBarFill>)>,
+    fill_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarFill>, Without<EvalBarFrame>, Without<EvalBarBg>)>,
+    score_q: Query<(&mut Text2d, &mut TextColor, &mut Transform), (With<EvalBarScore>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
+) {
+    update_eval_bar_visuals(
+        time.delta_secs(),
+        &metrics,
+        session.live_eval_cp,
+        session.board_flipped(),
+        &mut anim,
+        frame_q,
+        bg_q,
+        fill_q,
+        score_q,
+    );
+}
+
+fn sync_eval_bar_review(
+    time: Res<Time>,
+    metrics: Res<BoardMetrics>,
+    review: Res<ReviewSession>,
+    mut anim: ResMut<EvalBarAnim>,
+    frame_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
+    bg_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarBg>, Without<EvalBarFrame>, Without<EvalBarFill>)>,
+    fill_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarFill>, Without<EvalBarFrame>, Without<EvalBarBg>)>,
+    score_q: Query<(&mut Text2d, &mut TextColor, &mut Transform), (With<EvalBarScore>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
+) {
+    let white_cp = review
+        .report
+        .as_ref()
+        .and_then(|r| r.moves.get(review.current_ply))
+        .map(|m| match m.mover {
+            ChessColor::White => m.eval_after_cp,
+            ChessColor::Black => -m.eval_after_cp,
+        })
+        .unwrap_or(0);
+
+    update_eval_bar_visuals(
+        time.delta_secs(),
+        &metrics,
+        white_cp,
+        review.flipped,
+        &mut anim,
+        frame_q,
+        bg_q,
+        fill_q,
+        score_q,
+    );
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn update_eval_bar_visuals(
+    dt: f32,
+    metrics: &BoardMetrics,
+    white_cp: i32,
+    flipped: bool,
+    anim: &mut EvalBarAnim,
+    mut frame_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
+    mut bg_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarBg>, Without<EvalBarFrame>, Without<EvalBarFill>)>,
+    mut fill_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarFill>, Without<EvalBarFrame>, Without<EvalBarBg>)>,
+    mut score_q: Query<(&mut Text2d, &mut TextColor, &mut Transform), (With<EvalBarScore>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
+) {
+    let target_pct = if white_cp >= 90_000 {
+        1.0
+    } else if white_cp <= -90_000 {
+        0.0
+    } else {
+        (1.0 / (1.0 + (-0.0036 * (white_cp as f32)).exp())).clamp(0.04, 0.96)
+    };
+
+    let lerp_t = (dt * 7.5).min(1.0);
+    anim.current_white_pct += (target_pct - anim.current_white_pct) * lerp_t;
+
+    let board_px = metrics.tile_size * 8.0;
+    let bar_x = metrics.board_center.x - board_px * 0.5 - 46.0;
+    let bar_y = metrics.board_center.y;
+
+    if let Ok((mut sp, mut tf)) = frame_q.single_mut() {
+        sp.custom_size = Some(Vec2::new(20.0, board_px + 6.0));
+        tf.translation = Vec3::new(bar_x, bar_y, 0.5);
+    }
+    if let Ok((mut sp, mut tf)) = bg_q.single_mut() {
+        sp.custom_size = Some(Vec2::new(14.0, board_px));
+        tf.translation = Vec3::new(bar_x, bar_y, 0.8);
+    }
+    if let Ok((mut sp, mut tf)) = fill_q.single_mut() {
+        let fill_h = (board_px * anim.current_white_pct).max(0.0);
+        sp.custom_size = Some(Vec2::new(14.0, fill_h));
+        let fill_y = if flipped {
+            bar_y + board_px * 0.5 - fill_h * 0.5
+        } else {
+            bar_y - board_px * 0.5 + fill_h * 0.5
+        };
+        tf.translation = Vec3::new(bar_x, fill_y, 1.2);
+    }
+    if let Ok((mut txt, mut col, mut tf)) = score_q.single_mut() {
+        tf.translation = Vec3::new(bar_x, bar_y + board_px * 0.5 + 15.0, 1.5);
+        if white_cp.abs() >= 90_000 {
+            txt.0 = "M!".to_string();
+            *col = TextColor(Color::srgb(0.98, 0.84, 0.36));
+        } else if white_cp.abs() < 15 {
+            txt.0 = "0.0".to_string();
+            *col = TextColor(Color::srgb(0.88, 0.82, 0.72));
+        } else {
+            txt.0 = format!("{:+.1}", (white_cp as f32) / 100.0);
+            *col = if white_cp > 0 {
+                TextColor(Color::srgb(0.76, 0.94, 0.68))
+            } else {
+                TextColor(Color::srgb(0.95, 0.62, 0.52))
+            };
         }
     }
 }

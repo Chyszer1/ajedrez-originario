@@ -528,6 +528,29 @@ pub fn move_to_uci(mv: &Move) -> String {
     UciMove::from_move(mv.clone(), CastlingMode::Standard).to_string()
 }
 
+/// Evaluación rápida de la posición desde el punto de vista de Blancas (+ favorable Blancas, - favorable Negras).
+pub fn evaluate_position_cp(pos: &Chess, depth: u8) -> i32 {
+    if let Outcome::Known(outcome) = pos.outcome() {
+        return match outcome {
+            KnownOutcome::Decisive { winner } => match winner {
+                Color::White => MATE_SCORE,
+                Color::Black => -MATE_SCORE,
+            },
+            KnownOutcome::Draw => 0,
+        };
+    }
+    let profile = bot_profile(BotId::OraculoNeural);
+    alphabeta(
+        pos,
+        depth,
+        2,
+        i32::MIN + 1,
+        i32::MAX - 1,
+        pos.turn() == Color::White,
+        profile,
+    )
+}
+
 /// Evalúa la mejor jugada desde `pos` y también el puntaje de una jugada específica `played_mv`
 /// desde la perspectiva del bando que mueve (`+` favorable al que mueve, `-` desfavorable).
 pub fn evaluate_move_comparison(

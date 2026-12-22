@@ -5,7 +5,7 @@ pub mod faction;
 pub mod game;
 pub mod strategies;
 
-pub use ai::{AiDifficulty, choose_best_move, choose_best_move_for_bot};
+pub use ai::{AiDifficulty, choose_best_move, choose_best_move_for_bot, evaluate_position_cp};
 pub use analysis::{
     GameReviewReport, MoveAnalysis, MoveQuality, QualityCounts, analyze_game_history,
 };

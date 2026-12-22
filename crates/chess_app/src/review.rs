@@ -12,6 +12,7 @@ use crate::local_ai::{
     AnalyzerKind, LocalAiRegistry, detect_local_ai_snapshot, explain_move_with_local_ai,
     spawn_ollama_serve,
 };
+use crate::sound::{ChessSoundEvent, sound_for_move};
 use crate::state::{AppState, BoardMetrics, ReviewSession};
 use crate::theme::ui_font;
 
@@ -338,9 +339,24 @@ fn trigger_and_poll_move_explain(
     }
 }
 
+fn review_sound_for_ply(review: &ReviewSession, ply: usize) -> Option<ChessSoundEvent> {
+    let rec = review.history.get(ply)?;
+    let status = if rec.san.ends_with('#') {
+        chess_core::GameStatus::Checkmate {
+            winner: rec.mover_color,
+        }
+    } else if rec.san.ends_with('+') {
+        chess_core::GameStatus::Check(!rec.mover_color)
+    } else {
+        chess_core::GameStatus::InProgress
+    };
+    Some(sound_for_move(&rec.san, rec.captured.is_some(), &status))
+}
+
 fn handle_review_keyboard(
     keys: Res<ButtonInput<KeyCode>>,
     mut review: ResMut<ReviewSession>,
+    mut sound_writer: MessageWriter<ChessSoundEvent>,
     mut next_state: ResMut<NextState<AppState>>,
 ) {
     let total = review.history.len();
@@ -354,21 +370,31 @@ fn handle_review_keyboard(
     if keys.just_pressed(KeyCode::ArrowLeft) && review.current_ply > 0 {
         review.current_ply -= 1;
         review.last_ai_error = None;
+        review.animate_ply = true;
         review.board_dirty = true;
         review.ui_dirty = true;
+        if let Some(ev) = review_sound_for_ply(&review, review.current_ply) {
+            sound_writer.write(ev);
+        }
     } else if keys.just_pressed(KeyCode::ArrowRight) && review.current_ply + 1 < total {
         review.current_ply += 1;
         review.last_ai_error = None;
+        review.animate_ply = true;
         review.board_dirty = true;
         review.ui_dirty = true;
+        if let Some(ev) = review_sound_for_ply(&review, review.current_ply) {
+            sound_writer.write(ev);
+        }
     } else if keys.just_pressed(KeyCode::Home) {
         review.current_ply = 0;
         review.last_ai_error = None;
+        review.animate_ply = false;
         review.board_dirty = true;
         review.ui_dirty = true;
     } else if keys.just_pressed(KeyCode::End) {
         review.current_ply = total - 1;
         review.last_ai_error = None;
+        review.animate_ply = false;
         review.board_dirty = true;
         review.ui_dirty = true;
     }
@@ -787,6 +813,7 @@ fn on_review_click(
     mut review: ResMut<ReviewSession>,
     mut registry: ResMut<LocalAiRegistry>,
     mut cache: ResMut<ReviewExplainCache>,
+    mut sound_writer: MessageWriter<ChessSoundEvent>,
     mut windows: Query<&mut Window>,
     mut next_state: ResMut<NextState<AppState>>,
 ) {
@@ -799,6 +826,7 @@ fn on_review_click(
             if total > 0 {
                 review.current_ply = 0;
                 review.last_ai_error = None;
+                review.animate_ply = false;
                 review.board_dirty = true;
                 review.ui_dirty = true;
             }
@@ -807,22 +835,31 @@ fn on_review_click(
             if review.current_ply > 0 {
                 review.current_ply -= 1;
                 review.last_ai_error = None;
+                review.animate_ply = true;
                 review.board_dirty = true;
                 review.ui_dirty = true;
+                if let Some(ev) = review_sound_for_ply(&review, review.current_ply) {
+                    sound_writer.write(ev);
+                }
             }
         }
         ReviewAction::NextMove => {
             if review.current_ply + 1 < total {
                 review.current_ply += 1;
                 review.last_ai_error = None;
+                review.animate_ply = true;
                 review.board_dirty = true;
                 review.ui_dirty = true;
+                if let Some(ev) = review_sound_for_ply(&review, review.current_ply) {
+                    sound_writer.write(ev);
+                }
             }
         }
         ReviewAction::LastMove => {
             if total > 0 {
                 review.current_ply = total - 1;
                 review.last_ai_error = None;
+                review.animate_ply = false;
                 review.board_dirty = true;
                 review.ui_dirty = true;
             }

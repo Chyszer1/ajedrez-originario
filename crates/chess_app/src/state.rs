@@ -160,11 +160,12 @@ impl BoardMetrics {
             (win_w * 0.27).clamp(320.0, 410.0)
         };
         let sidebar_reserved = if sidebar_collapsed { 0.0 } else { sidebar_width + 36.0 };
-        let avail_w = (win_w - sidebar_reserved - 84.0).max(240.0);
+        let eval_reserved = 42.0;
+        let avail_w = (win_w - sidebar_reserved - eval_reserved - 84.0).max(240.0);
         let avail_h = (win_h - 84.0).max(240.0);
         let board_px = avail_w.min(avail_h);
         let tile_size = (board_px / 8.0).floor().max(28.0);
-        let board_center = Vec2::new(-sidebar_reserved * 0.5, 0.0);
+        let board_center = Vec2::new((eval_reserved - sidebar_reserved) * 0.5, 0.0);
         Self {
             tile_size,
             board_center,
@@ -188,6 +189,9 @@ pub struct GameSession {
     pub sidebar_collapsed: bool,
     pub board_dirty: bool,
     pub hud_dirty: bool,
+    pub animate_last_move: bool,
+    pub live_eval_cp: i32,
+    pub eval_ply: usize,
 }
 
 impl GameSession {
@@ -205,6 +209,9 @@ impl GameSession {
             sidebar_collapsed: false,
             board_dirty: true,
             hud_dirty: true,
+            animate_last_move: false,
+            live_eval_cp: 0,
+            eval_ply: 0,
         }
     }
 
@@ -233,6 +240,9 @@ impl GameSession {
         self.ai_thinking = false;
         self.board_dirty = true;
         self.hud_dirty = true;
+        self.animate_last_move = false;
+        self.live_eval_cp = 0;
+        self.eval_ply = 0;
     }
 
     pub fn faction_for(&self, color: Color) -> Faction {
@@ -286,6 +296,7 @@ pub struct ReviewSession {
     pub current_ply: usize,
     pub board_dirty: bool,
     pub ui_dirty: bool,
+    pub animate_ply: bool,
     pub ai_pending_ply: Option<usize>,
     pub last_ai_error: Option<String>,
 }
@@ -310,6 +321,7 @@ impl ReviewSession {
             current_ply,
             board_dirty: true,
             ui_dirty: true,
+            animate_ply: false,
             ai_pending_ply: None,
             last_ai_error: None,
         }

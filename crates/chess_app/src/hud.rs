@@ -3,6 +3,7 @@ use bevy::window::{MonitorSelection, WindowMode};
 use chess_core::{Color as ChessColor, GameMode, GameStatus, Role, bot_profile};
 
 use crate::assets::PieceSprites;
+use crate::sound::{ChessSoundEvent, SoundSettings, sound_for_move};
 use crate::state::{AppState, BoardMetrics, GameSession, PieceSetStyle, ReviewSession};
 use crate::theme::ui_font;
 
@@ -15,6 +16,7 @@ enum HudAction {
     ToggleBoardFocus,
     ToggleFullscreen,
     TogglePieceStyle,
+    ToggleSound,
     Promote(Role),
 }
 
@@ -64,6 +66,9 @@ struct FullscreenHudLabel;
 struct PieceStyleHudLabel;
 
 #[derive(Component)]
+struct SoundHudLabel;
+
+#[derive(Component)]
 struct PromotionModal;
 
 #[derive(Component)]
@@ -89,6 +94,7 @@ impl Plugin for HudPlugin {
                     handle_hud_hotkeys,
                     sync_hud_layout_and_turn,
                     sync_hud_factions_and_captures,
+                    sync_sound_hud_label,
                     clear_hud_dirty,
                 )
                     .chain()
@@ -522,6 +528,26 @@ fn setup_hud(
                         TextColor(Color::srgb(0.94, 0.88, 0.78)),
                         FullscreenHudLabel,
                     ));
+
+                    row.spawn((
+                        Node {
+                            padding: UiRect::axes(px(10.0), px(8.0)),
+                            justify_content: JustifyContent::Center,
+                            border: UiRect::all(px(1.5)),
+                            border_radius: BorderRadius::all(px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.19, 0.16, 0.13)),
+                        BorderColor::all(Color::srgb(0.50, 0.38, 0.24)),
+                        HudAction::ToggleSound,
+                    ))
+                    .observe(on_hud_click)
+                    .with_child((
+                        Text::new("Sonido: Sí"),
+                        ui_font(12.5),
+                        TextColor(Color::srgb(0.94, 0.88, 0.78)),
+                        SoundHudLabel,
+                    ));
                 });
 
             // Botones de partida
@@ -709,6 +735,8 @@ fn on_hud_click(
     actions: Query<&HudAction>,
     mut commands: Commands,
     mut session: ResMut<GameSession>,
+    mut sound_settings: ResMut<SoundSettings>,
+    mut sound_writer: MessageWriter<ChessSoundEvent>,
     mut windows: Query<&mut Window>,
     mut next_state: ResMut<NextState<AppState>>,
 ) {
@@ -767,15 +795,41 @@ fn on_hud_click(
         HudAction::TogglePieceStyle => {
             session.toggle_piece_style();
         }
+        HudAction::ToggleSound => {
+            sound_settings.enabled = !sound_settings.enabled;
+        }
         HudAction::Promote(role) => {
             if let Some((from, to)) = session.pending_promotion.take() {
-                let _ = session.game.try_make_move(from, to, Some(role));
+                if session.game.try_make_move(from, to, Some(role)).is_ok() {
+                    let status = session.game.status();
+                    if let Some(last) = session.game.last_move() {
+                        sound_writer.write(sound_for_move(
+                            &last.san,
+                            last.captured.is_some(),
+                            &status,
+                        ));
+                    }
+                    session.animate_last_move = true;
+                }
                 session.selected = None;
                 session.legal_targets.clear();
                 session.board_dirty = true;
                 session.hud_dirty = true;
             }
         }
+    }
+}
+
+fn sync_sound_hud_label(
+    settings: Res<SoundSettings>,
+    mut q: Query<&mut Text, With<SoundHudLabel>>,
+) {
+    if let Ok(mut txt) = q.single_mut() {
+        txt.0 = if settings.enabled {
+            "Sonido (M): Sí".to_string()
+        } else {
+            "Sonido (M): No".to_string()
+        };
     }
 }
 

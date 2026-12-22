@@ -1,12 +1,12 @@
 [package]
 name = "chess_app"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 build = "build.rs"
 
 [dependencies]
 chess_core = { path = "../chess_core" }
-bevy = { version = "0.20.1", features = ["system_font_discovery"] }
+bevy = { version = "0.20.1", features = ["system_font_discovery", "wav"] }
 winit = { version = "0.30.13", default-features = false }
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls", "json", "gzip"] }
 serde = { version = "1.0", features = ["derive"] }

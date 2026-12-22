@@ -13,6 +13,7 @@ mod hud;
 mod local_ai;
 mod menu;
 mod review;
+mod sound;
 mod state;
 mod strategies_ui;
 mod theme;
@@ -26,6 +27,7 @@ use hud::HudPlugin;
 use local_ai::{LocalAiRegistry, detect_local_ai_snapshot};
 use menu::MenuPlugin;
 use review::{PendingStartupAiProbe, ReviewPlugin};
+use sound::SoundPlugin;
 use state::{AppState, BoardMetrics, MatchConfig};
 use strategies_ui::StrategiesUiPlugin;
 use updater::UpdaterPlugin;
@@ -120,6 +122,7 @@ fn main() {
             HudPlugin,
             ReviewPlugin,
             UpdaterPlugin,
+            SoundPlugin,
             AiRunnerPlugin,
         ))
         .run();
