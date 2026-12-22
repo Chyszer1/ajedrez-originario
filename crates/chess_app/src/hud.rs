@@ -1,6 +1,13 @@
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, WindowMode};
-use chess_core::{Color as ChessColor, GameMode, GameStatus, Role, bot_profile};
+use chess_core::{
+    Color as ChessColor, GameMode, GameStatus, Role, TimeControlPreset, bot_profile,
+};
 
 use crate::assets::PieceSprites;
 use crate::sound::{ChessSoundEvent, SoundSettings, sound_for_move};
@@ -11,6 +18,9 @@ use crate::theme::ui_font;
 enum HudAction {
     Undo,
     Restart,
+    FlipBoard,
+    Resign,
+    ExportPgn,
     ReviewGame,
     BackToMenu,
     ToggleBoardFocus,
@@ -31,6 +41,18 @@ struct SideBadgeCrest(ChessColor);
 
 #[derive(Component)]
 struct SideBadgeLabel(ChessColor);
+
+#[derive(Component)]
+struct SideClockCard(ChessColor);
+
+#[derive(Component)]
+struct SideClockText(ChessColor);
+
+#[derive(Component)]
+struct SideAdvantageText(ChessColor);
+
+#[derive(Component)]
+struct PgnBtnLabel;
 
 #[derive(Component)]
 struct TurnBannerText;
@@ -92,8 +114,10 @@ impl Plugin for HudPlugin {
                 Update,
                 (
                     handle_hud_hotkeys,
+                    tick_chess_clocks,
                     sync_hud_layout_and_turn,
                     sync_hud_factions_and_captures,
+                    sync_hud_clocks_and_advantage,
                     sync_sound_hud_label,
                     clear_hud_dirty,
                 )
@@ -106,6 +130,52 @@ impl Plugin for HudPlugin {
 fn handle_hud_hotkeys(keys: Res<ButtonInput<KeyCode>>, mut session: ResMut<GameSession>) {
     if keys.just_pressed(KeyCode::Tab) {
         session.sidebar_collapsed = !session.sidebar_collapsed;
+        session.hud_dirty = true;
+    }
+    if keys.just_pressed(KeyCode::KeyF) {
+        session.manual_flip = !session.manual_flip;
+        session.board_dirty = true;
+        session.hud_dirty = true;
+    }
+}
+
+fn tick_chess_clocks(
+    time: Res<Time>,
+    mut session: ResMut<GameSession>,
+    mut sound_writer: MessageWriter<ChessSoundEvent>,
+) {
+    let dt = time.delta_secs();
+    if let Some((_, ref mut rem)) = session.pgn_feedback {
+        *rem -= dt;
+        if *rem <= 0.0 {
+            session.pgn_feedback = None;
+        }
+    }
+
+    if session.time_control == TimeControlPreset::Unlimited
+        || session.game.status().is_over()
+        || session.pending_promotion.is_some()
+        || session.game.history().is_empty()
+    {
+        return;
+    }
+
+    let turn = session.game.turn();
+    let expired = match turn {
+        ChessColor::White => {
+            session.white_time_secs = (session.white_time_secs - dt).max(0.0);
+            session.white_time_secs <= 0.0
+        }
+        ChessColor::Black => {
+            session.black_time_secs = (session.black_time_secs - dt).max(0.0);
+            session.black_time_secs <= 0.0
+        }
+    };
+
+    if expired {
+        session.game.flag_timeout(turn);
+        sound_writer.write(ChessSoundEvent::GameOver);
+        session.board_dirty = true;
         session.hud_dirty = true;
     }
 }
@@ -190,7 +260,7 @@ fn setup_hud(
                     });
                 });
 
-            // Tarjetas de ambos bandos con sus escudos
+            // Tarjetas de ambos bandos con escudos, ventaja material (+3) y reloj
             panel
                 .spawn(Node {
                     flex_direction: FlexDirection::Row,
@@ -206,37 +276,68 @@ fn setup_hud(
                             ChessColor::White => "Blancas",
                             ChessColor::Black => "Negras",
                         };
+                        let init_clock = format_clock(session.time_control, session.white_time_secs);
                         vs_row
                             .spawn((
                                 Node {
                                     flex_grow: 1.0,
-                                    flex_direction: FlexDirection::Row,
-                                    align_items: AlignItems::Center,
-                                    column_gap: px(8.0),
+                                    flex_direction: FlexDirection::Column,
+                                    row_gap: px(4.0),
                                     padding: UiRect::axes(px(8.0), px(6.0)),
-                                    border: UiRect::all(px(1.0)),
+                                    border: UiRect::all(px(1.2)),
                                     border_radius: BorderRadius::all(px(8.0)),
                                     ..default()
                                 },
                                 BackgroundColor(Color::srgb(0.17, 0.135, 0.11)),
                                 BorderColor::all(Color::srgb(0.36, 0.27, 0.19)),
+                                SideClockCard(color),
                             ))
                             .with_children(|badge| {
-                                badge.spawn((
-                                    ImageNode::new(sprites.crest(faction)),
-                                    Node {
-                                        width: px(28.0),
-                                        height: px(28.0),
+                                badge
+                                    .spawn(Node {
+                                        flex_direction: FlexDirection::Row,
+                                        align_items: AlignItems::Center,
+                                        column_gap: px(6.0),
                                         ..default()
-                                    },
-                                    SideBadgeCrest(color),
-                                ));
-                                badge.spawn((
-                                    Text::new(format!("{}\n({})", faction.display_name(), side_tag)),
-                                    ui_font(12.0),
-                                    TextColor(Color::srgb(0.90, 0.84, 0.74)),
-                                    SideBadgeLabel(color),
-                                ));
+                                    })
+                                    .with_children(|top_row| {
+                                        top_row.spawn((
+                                            ImageNode::new(sprites.crest(faction)),
+                                            Node {
+                                                width: px(24.0),
+                                                height: px(24.0),
+                                                ..default()
+                                            },
+                                            SideBadgeCrest(color),
+                                        ));
+                                        top_row.spawn((
+                                            Text::new(format!("{} ({})", faction.display_name(), side_tag)),
+                                            ui_font(11.5),
+                                            TextColor(Color::srgb(0.90, 0.84, 0.74)),
+                                            SideBadgeLabel(color),
+                                        ));
+                                    });
+                                badge
+                                    .spawn(Node {
+                                        flex_direction: FlexDirection::Row,
+                                        align_items: AlignItems::Center,
+                                        justify_content: JustifyContent::SpaceBetween,
+                                        ..default()
+                                    })
+                                    .with_children(|bot_row| {
+                                        bot_row.spawn((
+                                            Text::new(""),
+                                            ui_font(12.0),
+                                            TextColor(Color::srgb(0.55, 0.88, 0.62)),
+                                            SideAdvantageText(color),
+                                        ));
+                                        bot_row.spawn((
+                                            Text::new(init_clock),
+                                            ui_font(14.5),
+                                            TextColor(Color::srgb(0.98, 0.90, 0.72)),
+                                            SideClockText(color),
+                                        ));
+                                    });
                             });
                     }
                 });
@@ -550,25 +651,24 @@ fn setup_hud(
                     ));
                 });
 
-            // Botones de partida
+            // Botones de partida (fila 1 y fila 2)
             panel
                 .spawn(Node {
                     flex_direction: FlexDirection::Row,
-                    column_gap: px(8.0),
+                    column_gap: px(6.0),
                     ..default()
                 })
                 .with_children(|row| {
                     let buttons = [
                         (HudAction::Undo, "Deshacer"),
-                        (HudAction::Restart, "Reiniciar"),
-                        (HudAction::ReviewGame, "Revisar"),
-                        (HudAction::BackToMenu, "Menú"),
+                        (HudAction::FlipBoard, "Girar (F)"),
+                        (HudAction::Resign, "Rendirse"),
                     ];
                     for (action, label) in buttons {
                         row.spawn((
                             Node {
                                 flex_grow: 1.0,
-                                padding: UiRect::axes(px(8.0), px(9.0)),
+                                padding: UiRect::axes(px(6.0), px(7.0)),
                                 justify_content: JustifyContent::Center,
                                 border: UiRect::all(px(1.5)),
                                 border_radius: BorderRadius::all(px(8.0)),
@@ -581,10 +681,66 @@ fn setup_hud(
                         .observe(on_hud_click)
                         .with_child((
                             Text::new(label),
-                            ui_font(13.5),
+                            ui_font(12.5),
                             TextColor(Color::srgb(0.96, 0.90, 0.80)),
                         ));
                     }
+                });
+
+            panel
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: px(6.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    let buttons = [
+                        (HudAction::Restart, "Reiniciar"),
+                        (HudAction::ReviewGame, "Revisar"),
+                        (HudAction::BackToMenu, "Menú"),
+                    ];
+                    for (action, label) in buttons {
+                        row.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                padding: UiRect::axes(px(6.0), px(7.0)),
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(px(1.5)),
+                                border_radius: BorderRadius::all(px(8.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.24, 0.18, 0.14)),
+                            BorderColor::all(Color::srgb(0.58, 0.43, 0.26)),
+                            action,
+                        ))
+                        .observe(on_hud_click)
+                        .with_child((
+                            Text::new(label),
+                            ui_font(12.5),
+                            TextColor(Color::srgb(0.96, 0.90, 0.80)),
+                        ));
+                    }
+
+                    row.spawn((
+                        Node {
+                            flex_grow: 1.0,
+                            padding: UiRect::axes(px(6.0), px(7.0)),
+                            justify_content: JustifyContent::Center,
+                            border: UiRect::all(px(1.5)),
+                            border_radius: BorderRadius::all(px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.19, 0.22, 0.16)),
+                        BorderColor::all(Color::srgb(0.45, 0.62, 0.36)),
+                        HudAction::ExportPgn,
+                    ))
+                    .observe(on_hud_click)
+                    .with_child((
+                        Text::new("Exportar PGN"),
+                        ui_font(12.0),
+                        TextColor(Color::srgb(0.90, 0.96, 0.84)),
+                        PgnBtnLabel,
+                    ));
                 });
         });
 
@@ -768,6 +924,37 @@ fn on_hud_click(
         HudAction::Restart => {
             session.reset();
         }
+        HudAction::FlipBoard => {
+            session.manual_flip = !session.manual_flip;
+            session.board_dirty = true;
+            session.hud_dirty = true;
+        }
+        HudAction::Resign => {
+            if !session.game.status().is_over() {
+                let loser = match session.mode {
+                    GameMode::LocalTwoPlayer => session.game.turn(),
+                    GameMode::VsAi { human_color, .. } => human_color,
+                };
+                session.game.resign(loser);
+                sound_writer.write(ChessSoundEvent::GameOver);
+                session.selected = None;
+                session.legal_targets.clear();
+                session.pending_promotion = None;
+                session.board_dirty = true;
+                session.hud_dirty = true;
+            }
+        }
+        HudAction::ExportPgn => {
+            let white_name = session.faction_for(ChessColor::White).display_name();
+            let black_name = session.faction_for(ChessColor::Black).display_name();
+            let event = match session.mode {
+                GameMode::LocalTwoPlayer => "Partida Local".to_string(),
+                GameMode::VsAi { bot_id, .. } => format!("Vs {}", bot_profile(bot_id).name),
+            };
+            let pgn = session.game.to_pgn(white_name, black_name, &event);
+            let msg = export_pgn_file_and_clipboard(&pgn);
+            session.pgn_feedback = Some((msg, 2.8));
+        }
         HudAction::ReviewGame => {
             if !session.game.history().is_empty() {
                 commands.insert_resource(ReviewSession::from_game_session(&session));
@@ -800,7 +987,9 @@ fn on_hud_click(
         }
         HudAction::Promote(role) => {
             if let Some((from, to)) = session.pending_promotion.take() {
+                let mover = session.game.turn();
                 if session.game.try_make_move(from, to, Some(role)).is_ok() {
+                    session.apply_clock_increment(mover);
                     let status = session.game.status();
                     if let Some(last) = session.game.last_move() {
                         sound_writer.write(sound_for_move(
@@ -817,6 +1006,131 @@ fn on_hud_click(
                 session.hud_dirty = true;
             }
         }
+    }
+}
+
+fn format_clock(preset: TimeControlPreset, secs: f32) -> String {
+    if preset == TimeControlPreset::Unlimited {
+        return "∞".to_string();
+    }
+    let clamped = secs.max(0.0);
+    if clamped < 20.0 && clamped > 0.0 {
+        return format!("0:{clamped:04.1}");
+    }
+    let total = clamped.ceil() as u32;
+    let mins = total / 60;
+    let rem_s = total % 60;
+    format!("{mins:02}:{rem_s:02}")
+}
+
+fn export_pgn_file_and_clipboard(pgn: &str) -> String {
+    let copied = copy_text_to_windows_clipboard(pgn);
+    let saved_dir = pgn_export_dir();
+    let _ = fs::create_dir_all(&saved_dir);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let file_path = saved_dir.join(format!("ajedrez_originario_{stamp}.pgn"));
+    let saved = fs::write(&file_path, pgn).is_ok();
+
+    match (copied, saved) {
+        (true, true) => "¡Copiado + .pgn!".to_string(),
+        (true, false) => "¡PGN copiado!".to_string(),
+        (false, true) => "Guardado .pgn".to_string(),
+        (false, false) => "Error PGN".to_string(),
+    }
+}
+
+fn pgn_export_dir() -> PathBuf {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let docs = PathBuf::from(profile).join("Documents").join("AjedrezOriginario").join("partidas");
+        return docs;
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        return PathBuf::from(appdata).join("AjedrezOriginario").join("partidas");
+    }
+    PathBuf::from("partidas")
+}
+
+#[cfg(target_os = "windows")]
+fn copy_text_to_windows_clipboard(text: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(mut child) = Command::new("clip.exe")
+        .stdin(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        if stdin.write_all(text.as_bytes()).is_err() {
+            return false;
+        }
+    }
+    child.wait().is_ok_and(|s| s.success())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn copy_text_to_windows_clipboard(_text: &str) -> bool {
+    false
+}
+
+fn sync_hud_clocks_and_advantage(
+    session: Res<GameSession>,
+    mut card_q: Query<(&SideClockCard, &mut BackgroundColor, &mut BorderColor)>,
+    mut clock_q: Query<(&SideClockText, &mut Text, &mut TextColor), Without<SideAdvantageText>>,
+    mut adv_q: Query<(&SideAdvantageText, &mut Text), (Without<SideClockText>, Without<PgnBtnLabel>)>,
+    mut pgn_q: Query<&mut Text, (With<PgnBtnLabel>, Without<SideClockText>, Without<SideAdvantageText>)>,
+) {
+    let active_turn = session.game.turn();
+    let is_over = session.game.status().is_over();
+    let mat_diff = session.game.material_advantage();
+
+    for (card, mut bg, mut bd) in &mut card_q {
+        let active = !is_over && card.0 == active_turn;
+        if active {
+            *bg = BackgroundColor(Color::srgb(0.24, 0.18, 0.13));
+            *bd = BorderColor::all(Color::srgb(0.88, 0.68, 0.34));
+        } else {
+            *bg = BackgroundColor(Color::srgb(0.15, 0.12, 0.10));
+            *bd = BorderColor::all(Color::srgb(0.32, 0.25, 0.18));
+        }
+    }
+
+    for (clk, mut txt, mut col) in &mut clock_q {
+        let secs = match clk.0 {
+            ChessColor::White => session.white_time_secs,
+            ChessColor::Black => session.black_time_secs,
+        };
+        txt.0 = format_clock(session.time_control, secs);
+        *col = if session.time_control != TimeControlPreset::Unlimited && secs < 20.0 {
+            TextColor(Color::srgb(0.96, 0.42, 0.38))
+        } else if !is_over && clk.0 == active_turn {
+            TextColor(Color::srgb(1.0, 0.92, 0.68))
+        } else {
+            TextColor(Color::srgb(0.74, 0.68, 0.58))
+        };
+    }
+
+    for (adv, mut txt) in &mut adv_q {
+        let pts = match adv.0 {
+            ChessColor::White => mat_diff,
+            ChessColor::Black => -mat_diff,
+        };
+        txt.0 = if pts > 0 {
+            format!("+{pts}")
+        } else {
+            String::new()
+        };
+    }
+
+    if let Ok(mut pgn_txt) = pgn_q.single_mut() {
+        pgn_txt.0 = match &session.pgn_feedback {
+            Some((msg, _)) => msg.clone(),
+            None => "Exportar PGN".to_string(),
+        };
     }
 }
 
@@ -978,6 +1292,14 @@ fn sync_hud_layout_and_turn(
                     let wf = session.faction_for(winner);
                     format!("¡Jaque Mate! Ganó {}", wf.display_name())
                 }
+                GameStatus::Timeout { winner } => {
+                    let wf = session.faction_for(winner);
+                    format!("¡Tiempo agotado! Ganó {}", wf.display_name())
+                }
+                GameStatus::Resigned { winner } => {
+                    let wf = session.faction_for(winner);
+                    format!("¡Abandono! Ganó {}", wf.display_name())
+                }
                 GameStatus::Stalemate
                 | GameStatus::DrawInsufficientMaterial
                 | GameStatus::DrawFiftyMove
@@ -1063,7 +1385,7 @@ fn sync_hud_factions_and_captures(
             ChessColor::White => "Blancas",
             ChessColor::Black => "Negras",
         };
-        txt.0 = format!("{}\n({})", session.faction_for(badge.0).display_name(), side_tag);
+        txt.0 = format!("{} ({})", session.faction_for(badge.0).display_name(), side_tag);
     }
     for (cap, mut img) in &mut cap_crests_q {
         img.image = sprites.crest(session.faction_for(cap.0));
@@ -1086,6 +1408,14 @@ fn sync_hud_factions_and_captures(
             GameStatus::Checkmate { winner } => {
                 let wf = session.faction_for(winner);
                 format!("¡Victoria de {}!\nJaque mate.", wf.display_name())
+            }
+            GameStatus::Timeout { winner } => {
+                let wf = session.faction_for(winner);
+                format!("¡Victoria de {}!\nTiempo agotado.", wf.display_name())
+            }
+            GameStatus::Resigned { winner } => {
+                let wf = session.faction_for(winner);
+                format!("¡Victoria de {}!\nPor abandono.", wf.display_name())
             }
             GameStatus::Stalemate => "Tablas por rey ahogado.".to_string(),
             GameStatus::DrawInsufficientMaterial => "Tablas por material insuficiente.".to_string(),

@@ -76,6 +76,7 @@ impl Plugin for Board2dPlugin {
             .add_systems(
                 Update,
                 (
+                    sync_board_flip_playing,
                     update_board_metrics_playing,
                     handle_board_clicks,
                     sync_board_playing,
@@ -308,6 +309,66 @@ fn spawn_board_entities(
     ));
 }
 
+fn sync_board_flip_playing(
+    mut prev_flip: Local<Option<bool>>,
+    metrics: Res<BoardMetrics>,
+    mut session: ResMut<GameSession>,
+    mut base_q: Query<(&BaseSquare, &mut Transform), (Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
+    mut hl_q: Query<(&SquareHighlight, &mut Transform), (Without<BaseSquare>, Without<MoveDot>, Without<CoordLabel>)>,
+    mut dot_q: Query<(&MoveDot, &mut Transform), (Without<BaseSquare>, Without<SquareHighlight>, Without<CoordLabel>)>,
+    mut coord_q: Query<(&CoordLabel, &mut Text2d, &mut Transform), (Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>)>,
+) {
+    let flipped = session.board_flipped();
+    if *prev_flip == Some(flipped) {
+        return;
+    }
+    let was_initialized = prev_flip.is_some();
+    *prev_flip = Some(flipped);
+    if !was_initialized {
+        return;
+    }
+
+    session.board_dirty = true;
+    let tile = metrics.tile_size;
+    let board_px = tile * 8.0;
+
+    for (sq, mut tf) in &mut base_q {
+        let pos = square_world_pos(sq.0, flipped, &metrics);
+        tf.translation = Vec3::new(pos.x, pos.y, 0.5);
+    }
+    for (hl, mut tf) in &mut hl_q {
+        let pos = square_world_pos(hl.0, flipped, &metrics);
+        tf.translation = Vec3::new(pos.x, pos.y, 1.0);
+    }
+    for (dot, mut tf) in &mut dot_q {
+        let pos = square_world_pos(dot.0, flipped, &metrics);
+        tf.translation = Vec3::new(pos.x, pos.y, 3.0);
+    }
+    for (coord, mut txt, mut tf) in &mut coord_q {
+        if coord.is_file {
+            let ch = if flipped {
+                (b'H' - coord.idx as u8) as char
+            } else {
+                (b'A' + coord.idx as u8) as char
+            };
+            txt.0 = ch.to_string();
+            let col_x = metrics.board_center.x + (coord.idx as f32 - 3.5) * tile;
+            let bottom_y = metrics.board_center.y - board_px * 0.5 - 15.0;
+            tf.translation = Vec3::new(col_x, bottom_y, 1.0);
+        } else {
+            let ch = if flipped {
+                (b'8' - coord.idx as u8) as char
+            } else {
+                (b'1' + coord.idx as u8) as char
+            };
+            txt.0 = ch.to_string();
+            let row_y = metrics.board_center.y + (coord.idx as f32 - 3.5) * tile;
+            let left_x = metrics.board_center.x - board_px * 0.5 - 16.0;
+            tf.translation = Vec3::new(left_x, row_y, 1.0);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_board_metrics_playing(
     windows: Query<&Window>,
@@ -482,6 +543,7 @@ fn handle_board_clicks(
                 return;
             }
             if session.game.try_make_move(selected_sq, clicked_sq, None).is_ok() {
+                session.apply_clock_increment(turn);
                 let status = session.game.status();
                 if let Some(last) = session.game.last_move() {
                     sound_writer.write(sound_for_move(

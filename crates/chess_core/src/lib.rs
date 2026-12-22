@@ -11,7 +11,9 @@ pub use analysis::{
 };
 pub use bots::{BOT_PROFILES, BotId, BotProfile, DifficultyRating, bot_profile};
 pub use faction::{Faction, FactionRegistry};
-pub use game::{ChessGame, GameMode, GameStatus, MoveRecord, display_to_square};
+pub use game::{
+    ChessGame, GameMode, GameStatus, MoveRecord, TimeControlPreset, display_to_square,
+};
 pub use shakmaty::{Color, File, Move, Piece, Rank, Role, Square};
 pub use strategies::{
     ChessStrategy, ComplexityLevel, GamePhase, HistoricalSchool, STRATEGY_CATALOG, StrategicStyle,

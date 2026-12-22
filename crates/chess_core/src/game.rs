@@ -9,6 +9,59 @@ use crate::ai::move_to_uci;
 use crate::bots::BotId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeControlPreset {
+    Unlimited,
+    Bullet2Plus1,
+    Blitz3Plus2,
+    Blitz5Plus0,
+    Rapid10Plus5,
+    Classical15Plus10,
+}
+
+impl TimeControlPreset {
+    pub const ALL: [TimeControlPreset; 6] = [
+        TimeControlPreset::Unlimited,
+        TimeControlPreset::Rapid10Plus5,
+        TimeControlPreset::Blitz5Plus0,
+        TimeControlPreset::Blitz3Plus2,
+        TimeControlPreset::Bullet2Plus1,
+        TimeControlPreset::Classical15Plus10,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TimeControlPreset::Unlimited => "Sin reloj",
+            TimeControlPreset::Bullet2Plus1 => "Bullet 2+1",
+            TimeControlPreset::Blitz3Plus2 => "Blitz 3+2",
+            TimeControlPreset::Blitz5Plus0 => "Blitz 5+0",
+            TimeControlPreset::Rapid10Plus5 => "Rápida 10+5",
+            TimeControlPreset::Classical15Plus10 => "Clásica 15+10",
+        }
+    }
+
+    pub fn initial_secs(self) -> f32 {
+        match self {
+            TimeControlPreset::Unlimited => 0.0,
+            TimeControlPreset::Bullet2Plus1 => 120.0,
+            TimeControlPreset::Blitz3Plus2 => 180.0,
+            TimeControlPreset::Blitz5Plus0 => 300.0,
+            TimeControlPreset::Rapid10Plus5 => 600.0,
+            TimeControlPreset::Classical15Plus10 => 900.0,
+        }
+    }
+
+    pub fn increment_secs(self) -> f32 {
+        match self {
+            TimeControlPreset::Unlimited | TimeControlPreset::Blitz5Plus0 => 0.0,
+            TimeControlPreset::Bullet2Plus1 => 1.0,
+            TimeControlPreset::Blitz3Plus2 => 2.0,
+            TimeControlPreset::Rapid10Plus5 => 5.0,
+            TimeControlPreset::Classical15Plus10 => 10.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameMode {
     LocalTwoPlayer,
     VsAi {
@@ -22,6 +75,8 @@ pub enum GameStatus {
     InProgress,
     Check(Color),
     Checkmate { winner: Color },
+    Timeout { winner: Color },
+    Resigned { winner: Color },
     Stalemate,
     DrawInsufficientMaterial,
     DrawFiftyMove,
@@ -33,6 +88,8 @@ impl GameStatus {
         matches!(
             self,
             GameStatus::Checkmate { .. }
+                | GameStatus::Timeout { .. }
+                | GameStatus::Resigned { .. }
                 | GameStatus::Stalemate
                 | GameStatus::DrawInsufficientMaterial
                 | GameStatus::DrawFiftyMove
@@ -63,6 +120,7 @@ pub struct ChessGame {
     history: Vec<MoveRecord>,
     snapshots: Vec<PositionSnapshot>,
     repetition_counts: HashMap<String, usize>,
+    forced_outcome: Option<GameStatus>,
 }
 
 impl Default for ChessGame {
@@ -85,6 +143,7 @@ impl ChessGame {
             position,
             history: Vec::new(),
             repetition_counts,
+            forced_outcome: None,
         }
     }
 
@@ -219,6 +278,9 @@ impl ChessGame {
     }
 
     pub fn undo(&mut self) -> bool {
+        if self.forced_outcome.is_some() {
+            self.forced_outcome = None;
+        }
         if self.history.is_empty() || self.snapshots.len() <= 1 {
             return false;
         }
@@ -240,7 +302,22 @@ impl ChessGame {
         }
     }
 
+    pub fn resign(&mut self, loser: Color) {
+        if !self.status().is_over() {
+            self.forced_outcome = Some(GameStatus::Resigned { winner: !loser });
+        }
+    }
+
+    pub fn flag_timeout(&mut self, loser: Color) {
+        if !self.status().is_over() {
+            self.forced_outcome = Some(GameStatus::Timeout { winner: !loser });
+        }
+    }
+
     pub fn status(&self) -> GameStatus {
+        if let Some(ref forced) = self.forced_outcome {
+            return forced.clone();
+        }
         if let Outcome::Known(outcome) = self.position.outcome() {
             return match outcome {
                 KnownOutcome::Decisive { winner } => GameStatus::Checkmate { winner },
@@ -272,6 +349,59 @@ impl ChessGame {
         } else {
             GameStatus::InProgress
         }
+    }
+
+    /// Diferencia material en puntos estándar (P=1, C/A=3, T=5, D=9):
+    /// positivo = ventaja Blancas, negativo = ventaja Negras.
+    pub fn material_advantage(&self) -> i32 {
+        let mut diff = 0i32;
+        for (_, piece) in self.position.board().iter() {
+            let val = match piece.role {
+                Role::Pawn => 1,
+                Role::Knight | Role::Bishop => 3,
+                Role::Rook => 5,
+                Role::Queen => 9,
+                Role::King => 0,
+            };
+            match piece.color {
+                Color::White => diff += val,
+                Color::Black => diff -= val,
+            }
+        }
+        diff
+    }
+
+    pub fn to_fen(&self) -> String {
+        Fen::from_position(&self.position, shakmaty::EnPassantMode::Legal).to_string()
+    }
+
+    pub fn to_pgn(&self, white_name: &str, black_name: &str, event: &str) -> String {
+        let result = match self.status() {
+            GameStatus::Checkmate { winner: Color::White }
+            | GameStatus::Timeout { winner: Color::White }
+            | GameStatus::Resigned { winner: Color::White } => "1-0",
+            GameStatus::Checkmate { winner: Color::Black }
+            | GameStatus::Timeout { winner: Color::Black }
+            | GameStatus::Resigned { winner: Color::Black } => "0-1",
+            GameStatus::Stalemate
+            | GameStatus::DrawInsufficientMaterial
+            | GameStatus::DrawFiftyMove
+            | GameStatus::DrawThreefoldRepetition => "1/2-1/2",
+            GameStatus::InProgress | GameStatus::Check(_) => "*",
+        };
+
+        let mut out = format!(
+            "[Event \"{event}\"]\n[Site \"Ajedrez Originario\"]\n[White \"{white_name}\"]\n[Black \"{black_name}\"]\n[Result \"{result}\"]\n\n"
+        );
+        for (i, rec) in self.history.iter().enumerate() {
+            if i % 2 == 0 {
+                out.push_str(&format!("{}. {} ", i / 2 + 1, rec.san));
+            } else {
+                out.push_str(&format!("{} ", rec.san));
+            }
+        }
+        out.push_str(result);
+        out
     }
 
     /// Piezas capturadas por cada bando: `(capturadas_por_blancas, capturadas_por_negras)`
@@ -383,5 +513,26 @@ mod tests {
                 role: Role::Rook
             })
         );
+    }
+
+    #[test]
+    fn material_advantage_resign_and_pgn_work() {
+        let mut game = ChessGame::new();
+        assert_eq!(game.material_advantage(), 0);
+        game.try_make_move(Square::E2, Square::E4, None).unwrap();
+        game.try_make_move(Square::D7, Square::D5, None).unwrap();
+        game.try_make_move(Square::E4, Square::D5, None).unwrap();
+        assert_eq!(game.material_advantage(), 1);
+
+        game.resign(Color::Black);
+        assert_eq!(
+            game.status(),
+            GameStatus::Resigned {
+                winner: Color::White
+            }
+        );
+
+        let pgn = game.to_pgn("Mapuche", "Rapa Nui", "Partida Local");
+        assert!(pgn.contains("1. e4 d5 2. exd5 1-0"));
     }
 }

@@ -2,6 +2,7 @@ use bevy::prelude::*;
 use chess_core::{
     BOT_PROFILES, BotId, ChessGame, Color, ComplexityLevel, Faction, GameMode, GamePhase,
     GameReviewReport, HistoricalSchool, MoveRecord, Piece, Square, StrategicStyle,
+    TimeControlPreset,
 };
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -72,6 +73,7 @@ pub struct MatchConfig {
     pub black_faction: Faction,
     /// En modo vs IA, qué color juega la persona humana.
     pub human_color: Color,
+    pub time_control: TimeControlPreset,
 }
 
 impl Default for MatchConfig {
@@ -83,11 +85,22 @@ impl Default for MatchConfig {
             white_faction: Faction::Mapuche,
             black_faction: Faction::RapaNui,
             human_color: Color::White,
+            time_control: TimeControlPreset::Rapid10Plus5,
         }
     }
 }
 
 impl MatchConfig {
+    pub fn cycle_time_control(&mut self, delta: isize) {
+        let len = TimeControlPreset::ALL.len() as isize;
+        let cur = TimeControlPreset::ALL
+            .iter()
+            .position(|&t| t == self.time_control)
+            .unwrap_or(0) as isize;
+        let next = (cur + delta).rem_euclid(len) as usize;
+        self.time_control = TimeControlPreset::ALL[next];
+    }
+
     pub fn selected_bot_id(&self) -> BotId {
         BOT_PROFILES[self.bot_index % BOT_PROFILES.len()].id
     }
@@ -192,10 +205,16 @@ pub struct GameSession {
     pub animate_last_move: bool,
     pub live_eval_cp: i32,
     pub eval_ply: usize,
+    pub manual_flip: bool,
+    pub time_control: TimeControlPreset,
+    pub white_time_secs: f32,
+    pub black_time_secs: f32,
+    pub pgn_feedback: Option<(String, f32)>,
 }
 
 impl GameSession {
     pub fn from_config(cfg: &MatchConfig) -> Self {
+        let initial_secs = cfg.time_control.initial_secs();
         Self {
             game: ChessGame::new(),
             mode: cfg.game_mode(),
@@ -212,6 +231,22 @@ impl GameSession {
             animate_last_move: false,
             live_eval_cp: 0,
             eval_ply: 0,
+            manual_flip: false,
+            time_control: cfg.time_control,
+            white_time_secs: initial_secs,
+            black_time_secs: initial_secs,
+            pgn_feedback: None,
+        }
+    }
+
+    pub fn apply_clock_increment(&mut self, mover: Color) {
+        let inc = self.time_control.increment_secs();
+        if inc <= 0.0 || self.time_control == TimeControlPreset::Unlimited {
+            return;
+        }
+        match mover {
+            Color::White => self.white_time_secs += inc,
+            Color::Black => self.black_time_secs += inc,
         }
     }
 
@@ -243,6 +278,10 @@ impl GameSession {
         self.animate_last_move = false;
         self.live_eval_cp = 0;
         self.eval_ply = 0;
+        let initial_secs = self.time_control.initial_secs();
+        self.white_time_secs = initial_secs;
+        self.black_time_secs = initial_secs;
+        self.pgn_feedback = None;
     }
 
     pub fn faction_for(&self, color: Color) -> Faction {
@@ -273,13 +312,14 @@ impl GameSession {
     }
 
     pub fn board_flipped(&self) -> bool {
-        matches!(
+        let base = matches!(
             self.mode,
             GameMode::VsAi {
                 human_color: Color::Black,
                 ..
             }
-        )
+        );
+        base ^ self.manual_flip
     }
 }
 

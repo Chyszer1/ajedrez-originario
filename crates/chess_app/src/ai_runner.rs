@@ -69,7 +69,8 @@ fn poll_ai_task(
                 if let Some(mv) = result {
                     if session.game.apply_legal_move(mv).is_ok() {
                         let status = session.game.status();
-                        if let Some(last) = session.game.last_move() {
+                        if let Some(last) = session.game.last_move().cloned() {
+                            session.apply_clock_increment(last.mover_color);
                             sound_writer.write(sound_for_move(
                                 &last.san,
                                 last.captured.is_some(),

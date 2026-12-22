@@ -17,6 +17,8 @@ enum MenuAction {
     NextBot,
     SwapFactions,
     ToggleHumanColor,
+    PrevTimeControl,
+    NextTimeControl,
     OpenStrategies,
     ToggleFullscreen,
     CheckUpdatesNow,
@@ -63,6 +65,9 @@ struct HumanSideButton;
 struct HumanSideLabel;
 
 #[derive(Component)]
+struct TimeControlLabel;
+
+#[derive(Component)]
 struct FullscreenMenuLabel;
 
 #[derive(Component)]
@@ -93,7 +98,8 @@ impl Plugin for MenuPlugin {
         app.add_systems(OnEnter(AppState::Menu), setup_menu)
             .add_systems(
                 Update,
-                (refresh_menu_ui, sync_menu_update_ui).run_if(in_state(AppState::Menu)),
+                (refresh_menu_ui, sync_menu_clock_ui, sync_menu_update_ui)
+                    .run_if(in_state(AppState::Menu)),
             );
     }
 }
@@ -444,26 +450,98 @@ fn setup_menu(
                     ));
                 });
 
-                card.spawn((
-                    Node {
-                        padding: UiRect::axes(px(14.0), px(8.0)),
-                        justify_content: JustifyContent::Center,
-                        border: UiRect::all(px(1.5)),
-                        border_radius: BorderRadius::all(px(8.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb(0.20, 0.16, 0.13)),
-                    BorderColor::all(Color::srgb(0.50, 0.38, 0.24)),
-                    MenuAction::ToggleHumanColor,
-                    HumanSideButton,
-                ))
-                .observe(on_menu_click)
-                .with_child((
-                    Text::new(human_side_text(&config)),
-                    ui_font(13.5),
-                    TextColor(Color::srgb(0.94, 0.88, 0.78)),
-                    HumanSideLabel,
-                ));
+                // Fila: Selección de bando humano + Control de Tiempo (Reloj)
+                card.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: px(10.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn((
+                        Node {
+                            flex_grow: 1.0,
+                            padding: UiRect::axes(px(10.0), px(7.0)),
+                            justify_content: JustifyContent::Center,
+                            border: UiRect::all(px(1.5)),
+                            border_radius: BorderRadius::all(px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.20, 0.16, 0.13)),
+                        BorderColor::all(Color::srgb(0.50, 0.38, 0.24)),
+                        MenuAction::ToggleHumanColor,
+                        HumanSideButton,
+                    ))
+                    .observe(on_menu_click)
+                    .with_child((
+                        Text::new(human_side_text(&config)),
+                        ui_font(12.5),
+                        TextColor(Color::srgb(0.94, 0.88, 0.78)),
+                        HumanSideLabel,
+                    ));
+
+                    row.spawn((
+                        Node {
+                            flex_grow: 1.0,
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::SpaceBetween,
+                            column_gap: px(6.0),
+                            padding: UiRect::axes(px(8.0), px(5.0)),
+                            border: UiRect::all(px(1.5)),
+                            border_radius: BorderRadius::all(px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.18, 0.15, 0.13)),
+                        BorderColor::all(Color::srgb(0.50, 0.38, 0.24)),
+                    ))
+                    .with_children(|clock_row| {
+                        clock_row
+                            .spawn((
+                                Node {
+                                    padding: UiRect::axes(px(8.0), px(3.0)),
+                                    border: UiRect::all(px(1.0)),
+                                    border_radius: BorderRadius::all(px(5.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgb(0.24, 0.19, 0.14)),
+                                BorderColor::all(Color::srgb(0.58, 0.43, 0.27)),
+                                MenuAction::PrevTimeControl,
+                            ))
+                            .observe(on_menu_click)
+                            .with_child((
+                                Text::new("◀"),
+                                ui_font(12.0),
+                                TextColor(Color::srgb(0.95, 0.90, 0.80)),
+                            ));
+
+                        clock_row.spawn((
+                            Text::new(format!("Reloj: {}", config.time_control.label())),
+                            ui_font(12.5),
+                            TextLayout::justify(Justify::Center),
+                            TextColor(Color::srgb(0.95, 0.88, 0.74)),
+                            TimeControlLabel,
+                        ));
+
+                        clock_row
+                            .spawn((
+                                Node {
+                                    padding: UiRect::axes(px(8.0), px(3.0)),
+                                    border: UiRect::all(px(1.0)),
+                                    border_radius: BorderRadius::all(px(5.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgb(0.24, 0.19, 0.14)),
+                                BorderColor::all(Color::srgb(0.58, 0.43, 0.27)),
+                                MenuAction::NextTimeControl,
+                            ))
+                            .observe(on_menu_click)
+                            .with_child((
+                                Text::new("▶"),
+                                ui_font(12.0),
+                                TextColor(Color::srgb(0.95, 0.90, 0.80)),
+                            ));
+                    });
+                });
 
                 // Fila utilitaria: Biblioteca de Estrategias + Pantalla Completa
                 card.spawn(Node {
@@ -698,6 +776,8 @@ fn on_menu_click(
                 ChessColor::Black => ChessColor::White,
             };
         }
+        MenuAction::PrevTimeControl => config.cycle_time_control(-1),
+        MenuAction::NextTimeControl => config.cycle_time_control(1),
         MenuAction::OpenStrategies => {
             next_state.set(AppState::Strategies);
         }
@@ -734,6 +814,18 @@ fn on_menu_click(
             commands.insert_resource(GameSession::from_config(&config));
             next_state.set(AppState::Playing);
         }
+    }
+}
+
+fn sync_menu_clock_ui(
+    config: Res<MatchConfig>,
+    mut q: Query<&mut Text, With<TimeControlLabel>>,
+) {
+    if !config.is_changed() {
+        return;
+    }
+    if let Ok(mut txt) = q.single_mut() {
+        txt.0 = format!("Reloj: {}", config.time_control.label());
     }
 }
 
