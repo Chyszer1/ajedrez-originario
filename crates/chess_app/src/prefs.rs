@@ -142,10 +142,7 @@ fn sync_sound_from_prefs_on_startup(
     settings.volume = prefs.volume;
 }
 
-fn persist_sound_toggle_changes(
-    settings: Res<SoundSettings>,
-    mut prefs: ResMut<UserPreferences>,
-) {
+fn persist_sound_toggle_changes(settings: Res<SoundSettings>, mut prefs: ResMut<UserPreferences>) {
     if settings.is_changed() && prefs.sound_enabled != settings.enabled {
         prefs.set_sound_enabled(settings.enabled);
     }

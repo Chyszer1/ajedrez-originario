@@ -234,8 +234,7 @@ impl ChessGame {
     }
 
     pub fn from_position_with_profile(position: Chess, rule_profile: GameRuleProfile) -> Self {
-        let initial_fen =
-            Fen::from_position(&position, shakmaty::EnPassantMode::Legal).to_string();
+        let initial_fen = Fen::from_position(&position, shakmaty::EnPassantMode::Legal).to_string();
         let key = repetition_key(&position);
         let mut repetition_counts = HashMap::new();
         repetition_counts.insert(key.clone(), 1);
@@ -752,7 +751,8 @@ impl ChessGame {
         round_pgn: Option<&str>,
         time_control: Option<TimeControlPreset>,
     ) -> String {
-        let std_fen = Fen::from_position(&Chess::default(), shakmaty::EnPassantMode::Legal).to_string();
+        let std_fen =
+            Fen::from_position(&Chess::default(), shakmaty::EnPassantMode::Legal).to_string();
         if self.initial_fen == std_fen {
             return self.to_pgn_with_options(
                 white_name,

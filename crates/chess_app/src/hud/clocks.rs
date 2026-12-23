@@ -6,9 +6,9 @@ use crate::state::GameSession;
 use crate::theme::set_text_if_changed;
 
 use super::{
-    ClaimDrawBtn, ClaimDrawLabel, ConfirmActionKind, PendingConfirmAction, PgnBtnLabel,
-    RestartBtn, RestartBtnLabel, ResignBtn, ResignBtnLabel, SideAdvantageText, SideClockCard,
-    SideClockText, UndoBtn,
+    ClaimDrawBtn, ClaimDrawLabel, ConfirmActionKind, PendingConfirmAction, PgnBtnLabel, ResignBtn,
+    ResignBtnLabel, RestartBtn, RestartBtnLabel, SideAdvantageText, SideClockCard, SideClockText,
+    UndoBtn,
 };
 
 pub(super) fn tick_chess_clocks(

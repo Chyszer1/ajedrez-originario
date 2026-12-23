@@ -109,7 +109,10 @@ pub fn analyze_game_history(history: &[MoveRecord]) -> GameReviewReport {
 }
 
 /// Analiza una partida que comenzó desde cualquier posición inicial FEN válida.
-pub fn analyze_game_history_from_fen(initial_fen: &str, history: &[MoveRecord]) -> GameReviewReport {
+pub fn analyze_game_history_from_fen(
+    initial_fen: &str,
+    history: &[MoveRecord],
+) -> GameReviewReport {
     let mut pos = initial_fen
         .parse::<shakmaty::fen::Fen>()
         .ok()

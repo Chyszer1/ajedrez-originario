@@ -439,12 +439,9 @@ pub struct ReviewSession {
 impl ReviewSession {
     pub fn from_game_session(session: &GameSession) -> Self {
         let initial_fen = session.game.initial_fen().to_string();
-        let mut replay = ChessGame::from_initial_fen_and_uci(
-            &initial_fen,
-            &[],
-            session.game.rule_profile(),
-        )
-        .unwrap_or_default();
+        let mut replay =
+            ChessGame::from_initial_fen_and_uci(&initial_fen, &[], session.game.rule_profile())
+                .unwrap_or_default();
         let mut boards_after = Vec::with_capacity(session.game.history().len());
         let history = session.game.history().to_vec();
         for rec in &history {

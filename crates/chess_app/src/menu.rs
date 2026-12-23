@@ -4,12 +4,14 @@ use chess_core::{BOT_PROFILES, ChessGame, Color as ChessColor, Faction, Role, ST
 
 use crate::assets::PieceSprites;
 use crate::persistence::{
-    PersistenceState, app_data_dir, delete_history_entry_db, read_windows_clipboard_text,
-    reload_persistence_cache, toggle_favorite_db, open_folder_in_explorer,
+    PersistenceState, app_data_dir, delete_history_entry_db, open_folder_in_explorer,
+    read_windows_clipboard_text, reload_persistence_cache, toggle_favorite_db,
 };
 use crate::prefs::UserPreferences;
 use crate::sound::SoundSettings;
-use crate::state::{AppState, GameSession, MatchConfig, MenuModeChoice, PieceSetStyle, ReviewSession};
+use crate::state::{
+    AppState, GameSession, MatchConfig, MenuModeChoice, PieceSetStyle, ReviewSession,
+};
 use crate::theme::{scaled_font, set_text_if_changed};
 use crate::updater::{
     CURRENT_VERSION, UpdateStatus, UpdaterState, trigger_update_check, trigger_update_install,
@@ -1364,12 +1366,7 @@ fn spawn_menu_tree(
         });
 }
 
-fn spawn_step_btn(
-    parent: &mut ChildSpawnerCommands,
-    action: MenuAction,
-    label: &str,
-    ts: f32,
-) {
+fn spawn_step_btn(parent: &mut ChildSpawnerCommands, action: MenuAction, label: &str, ts: f32) {
     parent
         .spawn((
             Node {
@@ -1647,7 +1644,10 @@ fn sync_menu_clock_ui(
         set_text_if_changed(&mut txt, &format!("Reloj: {}", config.time_control.label()));
     }
     if let Ok(mut txt) = prof_q.single_mut() {
-        set_text_if_changed(&mut txt, &format!("Reglas: {}", config.rule_profile.label()));
+        set_text_if_changed(
+            &mut txt,
+            &format!("Reglas: {}", config.rule_profile.label()),
+        );
     }
     if let Ok(mut txt) = desc_q.single_mut() {
         set_text_if_changed(&mut txt, config.rule_profile.description());
@@ -1659,9 +1659,30 @@ fn sync_menu_clock_ui(
 
 fn sync_menu_prefs_ui(
     prefs: Res<UserPreferences>,
-    mut scale_q: Query<&mut Text, (With<TextScaleLabel>, Without<VolumeLabel>, Without<ReduceMotionLabel>)>,
-    mut vol_q: Query<&mut Text, (With<VolumeLabel>, Without<TextScaleLabel>, Without<ReduceMotionLabel>)>,
-    mut motion_q: Query<&mut Text, (With<ReduceMotionLabel>, Without<TextScaleLabel>, Without<VolumeLabel>)>,
+    mut scale_q: Query<
+        &mut Text,
+        (
+            With<TextScaleLabel>,
+            Without<VolumeLabel>,
+            Without<ReduceMotionLabel>,
+        ),
+    >,
+    mut vol_q: Query<
+        &mut Text,
+        (
+            With<VolumeLabel>,
+            Without<TextScaleLabel>,
+            Without<ReduceMotionLabel>,
+        ),
+    >,
+    mut motion_q: Query<
+        &mut Text,
+        (
+            With<ReduceMotionLabel>,
+            Without<TextScaleLabel>,
+            Without<VolumeLabel>,
+        ),
+    >,
 ) {
     if !prefs.is_changed() {
         return;
@@ -1727,7 +1748,10 @@ fn sync_menu_update_ui(
         set_text_if_changed(&mut txt, &updater.status_line());
     }
     if let Ok(mut txt) = texts.p1().single_mut() {
-        set_text_if_changed(&mut txt, auto_check_text(updater.prefs.auto_check_on_startup));
+        set_text_if_changed(
+            &mut txt,
+            auto_check_text(updater.prefs.auto_check_on_startup),
+        );
     }
     if let Ok(mut txt) = texts.p2().single_mut() {
         set_text_if_changed(&mut txt, auto_install_text(updater.prefs.auto_install));
@@ -2043,8 +2067,8 @@ fn find_latest_pgn_content(dir: &std::path::Path) -> Result<(String, String), St
         .and_then(|s| s.to_str())
         .unwrap_or("partida.pgn")
         .to_string();
-    let content = std::fs::read_to_string(&path)
-        .map_err(|e| format!("No se pudo leer '{name}': {e}"))?;
+    let content =
+        std::fs::read_to_string(&path).map_err(|e| format!("No se pudo leer '{name}': {e}"))?;
     Ok((name, content))
 }
 

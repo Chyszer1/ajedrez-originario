@@ -276,9 +276,7 @@ pub fn open_or_init_db(path: &Path) -> Result<(Connection, Option<String>), Stri
                     let bak = preserve_corrupt_file(path)?;
                     recovery_notice = Some(format!(
                         "Base dañada detectada; original respaldado en {} y base reconstruida.",
-                        bak.file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("backup")
+                        bak.file_name().and_then(|n| n.to_str()).unwrap_or("backup")
                     ));
                     Connection::open(path).map_err(|e| format!("Error abriendo nueva DB: {e}"))?
                 }
@@ -293,9 +291,7 @@ pub fn open_or_init_db(path: &Path) -> Result<(Connection, Option<String>), Stri
             let bak = preserve_corrupt_file(path)?;
             recovery_notice = Some(format!(
                 "Archivo guardado ilegible; original conservado en {}.",
-                bak.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("backup")
+                bak.file_name().and_then(|n| n.to_str()).unwrap_or("backup")
             ));
             Connection::open(path).map_err(|e| format!("Error abriendo DB recuperada: {e}"))?
         }
@@ -357,7 +353,10 @@ fn preserve_corrupt_file(path: &Path) -> Result<PathBuf, String> {
     Ok(bak)
 }
 
-pub fn save_active_game_db(path: &Path, snap: &SavedGameSnapshot) -> Result<Option<String>, String> {
+pub fn save_active_game_db(
+    path: &Path,
+    snap: &SavedGameSnapshot,
+) -> Result<Option<String>, String> {
     let (mut conn, notice) = open_or_init_db(path)?;
     let json =
         serde_json::to_string(snap).map_err(|e| format!("Error serializando partida: {e}"))?;
@@ -400,7 +399,9 @@ pub fn save_finished_game_db(
     Ok(row_id)
 }
 
-pub fn load_active_game_db(path: &Path) -> Result<(Option<SavedGameSnapshot>, Option<String>), String> {
+pub fn load_active_game_db(
+    path: &Path,
+) -> Result<(Option<SavedGameSnapshot>, Option<String>), String> {
     let (conn, notice) = open_or_init_db(path)?;
     let mut stmt = conn
         .prepare("SELECT payload_json FROM active_game WHERE id = 1")
@@ -508,10 +509,7 @@ fn refresh_saved_games_cache(mut persistence: ResMut<PersistenceState>) {
     reload_persistence_cache(&mut persistence);
 }
 
-fn autosave_playing_session(
-    session: Res<GameSession>,
-    mut persistence: ResMut<PersistenceState>,
-) {
+fn autosave_playing_session(session: Res<GameSession>, mut persistence: ResMut<PersistenceState>) {
     let rev = session.game_revision;
     let is_over = session.game.status().is_over();
 
@@ -601,15 +599,27 @@ fn status_summary(status: &GameStatus, white: &str, black: &str) -> String {
     match status {
         GameStatus::InProgress | GameStatus::Check(_) => "En curso".to_string(),
         GameStatus::Checkmate { winner } => {
-            let w = if *winner == ChessColor::White { white } else { black };
+            let w = if *winner == ChessColor::White {
+                white
+            } else {
+                black
+            };
             format!("Mate: {w}")
         }
         GameStatus::Timeout { winner } => {
-            let w = if *winner == ChessColor::White { white } else { black };
+            let w = if *winner == ChessColor::White {
+                white
+            } else {
+                black
+            };
             format!("Tiempo: {w}")
         }
         GameStatus::Resigned { winner } => {
-            let w = if *winner == ChessColor::White { white } else { black };
+            let w = if *winner == ChessColor::White {
+                white
+            } else {
+                black
+            };
             format!("Abandono: {w}")
         }
         GameStatus::DrawTimeoutInsufficientMaterial => "Tablas (tiempo/material)".to_string(),
@@ -700,7 +710,10 @@ mod tests {
         // Simular reapertura de la app desde DB sin conexión
         let (loaded, notice) = load_active_game_db(&db).unwrap();
         assert!(notice.is_none());
-        let restored = loaded.expect("debe existir partida activa").to_session().unwrap();
+        let restored = loaded
+            .expect("debe existir partida activa")
+            .to_session()
+            .unwrap();
         assert_eq!(restored.game.to_fen(), session.game.to_fen());
         assert_eq!(restored.game.turn(), ChessColor::Black);
         assert!((restored.white_time_secs - session.white_time_secs).abs() < 0.01);
@@ -749,11 +762,9 @@ mod tests {
         let bad = ChessGame::from_pgn_or_fen("1. e4 e5 2. Qh9???", GameRuleProfile::Casual);
         assert!(bad.is_err());
 
-        let fen_ok = ChessGame::from_pgn_or_fen(
-            "4k3/8/8/8/8/8/3Q4/4K3 w - - 0 1",
-            GameRuleProfile::Casual,
-        )
-        .unwrap();
+        let fen_ok =
+            ChessGame::from_pgn_or_fen("4k3/8/8/8/8/8/3Q4/4K3 w - - 0 1", GameRuleProfile::Casual)
+                .unwrap();
         assert_eq!(fen_ok.history().len(), 0);
 
         let pgn_ok = ChessGame::from_pgn_or_fen(
