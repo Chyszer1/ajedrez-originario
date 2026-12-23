@@ -8,6 +8,7 @@ pub mod strategies;
 pub use ai::{AiDifficulty, choose_best_move, choose_best_move_for_bot, evaluate_position_cp};
 pub use analysis::{
     GameReviewReport, MoveAnalysis, MoveQuality, QualityCounts, analyze_game_history,
+    analyze_game_history_from_fen,
 };
 pub use bots::{BOT_PROFILES, BotId, BotProfile, DifficultyRating, bot_profile};
 pub use faction::{Faction, FactionRegistry};

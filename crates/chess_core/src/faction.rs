@@ -63,6 +63,18 @@ impl Faction {
         }
     }
 
+    /// Descripción breve del movimiento legal de cada tipo de pieza para accesibilidad/aprendizaje.
+    pub fn piece_move_guide(role: Role) -> &'static str {
+        match role {
+            Role::King => "1 casilla en cualquier dirección (puede enrocar).",
+            Role::Queen => "Cualquier distancia en fila, columna o diagonal.",
+            Role::Rook => "Cualquier distancia en línea recta (fila o columna).",
+            Role::Bishop => "Cualquier distancia en diagonal.",
+            Role::Knight => "Salta en forma de 'L' (2+1 casillas); salta otras piezas.",
+            Role::Pawn => "Avanza 1 casilla (2 al inicio) y captura en diagonal.",
+        }
+    }
+
     pub fn sprite_filename(role: Role) -> &'static str {
         match role {
             Role::King => "king.png",

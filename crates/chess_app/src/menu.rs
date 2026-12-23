@@ -1,16 +1,43 @@
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, WindowMode};
-use chess_core::{BOT_PROFILES, Color as ChessColor, Faction, Role, STRATEGY_CATALOG};
+use chess_core::{BOT_PROFILES, ChessGame, Color as ChessColor, Faction, Role, STRATEGY_CATALOG};
 
 use crate::assets::PieceSprites;
-use crate::state::{AppState, GameSession, MatchConfig, MenuModeChoice, PieceSetStyle};
-use crate::theme::ui_font;
+use crate::persistence::{
+    PersistenceState, app_data_dir, delete_history_entry_db, read_windows_clipboard_text,
+    reload_persistence_cache, toggle_favorite_db, open_folder_in_explorer,
+};
+use crate::prefs::UserPreferences;
+use crate::sound::SoundSettings;
+use crate::state::{AppState, GameSession, MatchConfig, MenuModeChoice, PieceSetStyle, ReviewSession};
+use crate::theme::{scaled_font, set_text_if_changed};
 use crate::updater::{
     CURRENT_VERSION, UpdateStatus, UpdaterState, trigger_update_check, trigger_update_install,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum MenuTab {
+    #[default]
+    QuickPlay,
+    Customize,
+    SavedGames,
+    Options,
+}
+
+#[derive(Resource, Default)]
+struct MenuUiState {
+    active_tab: MenuTab,
+    rebuild_requested: bool,
+}
+
+#[derive(Component)]
+struct MenuRootNode;
+
 #[derive(Component, Clone, Copy)]
 enum MenuAction {
+    SelectTab(MenuTab),
+    QuickStartVsBot,
+    QuickStartTwoPlayers,
     SelectMode(MenuModeChoice),
     SelectPieceStyle(PieceSetStyle),
     PrevBot,
@@ -23,12 +50,30 @@ enum MenuAction {
     NextRuleProfile,
     OpenStrategies,
     ToggleFullscreen,
+    CycleTextScale,
+    CycleVolume,
+    ToggleReduceMotion,
     CheckUpdatesNow,
     ToggleAutoCheck,
     ToggleAutoInstall,
     InstallUpdateNow,
+    ResumeActiveGame,
+    ImportClipboard,
+    ImportLatestPgn,
+    OpenPgnFolder,
+    OpenDataFolder,
+    ToggleHistoryFav(i64),
+    LoadHistoryPlay(i64),
+    LoadHistoryReview(i64),
+    DeleteHistory(i64),
     StartGame,
 }
+
+#[derive(Component)]
+struct TabButtonTag(MenuTab);
+
+#[derive(Component)]
+struct TabPanelTag(MenuTab);
 
 #[derive(Component)]
 struct ModeButtonTag(MenuModeChoice);
@@ -79,6 +124,18 @@ struct RuleProfileDescLabel;
 struct FullscreenMenuLabel;
 
 #[derive(Component)]
+struct QuickSummaryLabel;
+
+#[derive(Component)]
+struct TextScaleLabel;
+
+#[derive(Component)]
+struct VolumeLabel;
+
+#[derive(Component)]
+struct ReduceMotionLabel;
+
+#[derive(Component)]
 struct UpdateStatusLabel;
 
 #[derive(Component)]
@@ -103,13 +160,63 @@ pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(AppState::Menu), setup_menu)
+        app.init_resource::<MenuUiState>()
+            .add_systems(OnEnter(AppState::Menu), setup_menu)
             .add_systems(
                 Update,
-                (refresh_menu_ui, sync_menu_clock_ui, sync_menu_update_ui)
+                (
+                    handle_menu_keyboard,
+                    rebuild_menu_if_needed,
+                    refresh_menu_tabs,
+                    refresh_menu_config,
+                    sync_menu_clock_ui,
+                    sync_menu_prefs_ui,
+                    sync_menu_update_ui,
+                )
+                    .chain()
                     .run_if(in_state(AppState::Menu)),
             );
     }
+}
+
+fn handle_menu_keyboard(
+    keys: Res<ButtonInput<KeyCode>>,
+    config: Res<MatchConfig>,
+    mut commands: Commands,
+    mut next_state: ResMut<NextState<AppState>>,
+) {
+    if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
+        commands.insert_resource(GameSession::from_config(&config));
+        next_state.set(AppState::Playing);
+    }
+}
+
+fn rebuild_menu_if_needed(
+    mut commands: Commands,
+    mut ui_state: ResMut<MenuUiState>,
+    root_q: Query<Entity, With<MenuRootNode>>,
+    sprites: Res<PieceSprites>,
+    config: Res<MatchConfig>,
+    updater: Res<UpdaterState>,
+    prefs: Res<UserPreferences>,
+    persistence: Res<PersistenceState>,
+) {
+    if !ui_state.rebuild_requested && !persistence.is_changed() {
+        return;
+    }
+    ui_state.rebuild_requested = false;
+    for ent in &root_q {
+        commands.entity(ent).despawn();
+    }
+    spawn_menu_tree(
+        &mut commands,
+        &sprites,
+        &config,
+        &updater,
+        &prefs,
+        &persistence,
+        &ui_state,
+    );
 }
 
 fn setup_menu(
@@ -117,7 +224,31 @@ fn setup_menu(
     sprites: Res<PieceSprites>,
     config: Res<MatchConfig>,
     updater: Res<UpdaterState>,
+    prefs: Res<UserPreferences>,
+    persistence: Res<PersistenceState>,
+    ui_state: Res<MenuUiState>,
 ) {
+    spawn_menu_tree(
+        &mut commands,
+        &sprites,
+        &config,
+        &updater,
+        &prefs,
+        &persistence,
+        &ui_state,
+    );
+}
+
+fn spawn_menu_tree(
+    commands: &mut Commands,
+    sprites: &PieceSprites,
+    config: &MatchConfig,
+    updater: &UpdaterState,
+    prefs: &UserPreferences,
+    persistence: &PersistenceState,
+    ui_state: &MenuUiState,
+) {
+    let ts = prefs.text_scale;
     let app_logo = sprites.app_logo();
     let mapuche_crest = sprites.crest(Faction::Mapuche);
     let rapa_crest = sprites.crest(Faction::RapaNui);
@@ -135,45 +266,45 @@ fn setup_menu(
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                row_gap: px(8.0),
+                row_gap: px(10.0),
                 padding: UiRect::all(px(14.0)),
                 ..default()
             },
             BackgroundColor(Color::srgb(0.09, 0.075, 0.068)),
+            MenuRootNode,
             DespawnOnExit(AppState::Menu),
         ))
         .with_children(|root| {
-            // Logo medallón central
+            // Logo medallón + encabezado
             root.spawn((
                 ImageNode::new(app_logo),
                 Node {
-                    width: px(64.0),
-                    height: px(64.0),
+                    width: px(60.0),
+                    height: px(60.0),
                     ..default()
                 },
             ));
 
-            // Encabezado con los dos reyes + emblemas
             root.spawn(Node {
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                column_gap: px(16.0),
+                column_gap: px(14.0),
                 ..default()
             })
             .with_children(|row| {
                 row.spawn((
                     ImageNode::new(mapuche_crest),
                     Node {
-                        width: px(42.0),
-                        height: px(42.0),
+                        width: px(40.0),
+                        height: px(40.0),
                         ..default()
                     },
                 ));
                 row.spawn((
                     ImageNode::new(left_king),
                     Node {
-                        width: px(64.0),
-                        height: px(64.0),
+                        width: px(58.0),
+                        height: px(58.0),
                         ..default()
                     },
                     HeaderLeftKing,
@@ -181,28 +312,28 @@ fn setup_menu(
                 row.spawn(Node {
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
-                    row_gap: px(3.0),
+                    row_gap: px(2.0),
                     ..default()
                 })
                 .with_children(|title_col| {
                     title_col.spawn((
                         Text::new("AJEDREZ ORIGINARIO"),
-                        ui_font(32.0),
+                        scaled_font(30.0, ts),
                         TextColor(Color::srgb(0.95, 0.85, 0.65)),
                     ));
                     title_col.spawn((
                         Text::new(format!(
                             "Mapuche vs Rapa Nui  •  Piezas Clásicas  •  Bots Estratégicos  •  v{CURRENT_VERSION}"
                         )),
-                        ui_font(14.0),
+                        scaled_font(13.0, ts),
                         TextColor(Color::srgb(0.76, 0.68, 0.56)),
                     ));
                 });
                 row.spawn((
                     ImageNode::new(right_king),
                     Node {
-                        width: px(64.0),
-                        height: px(64.0),
+                        width: px(58.0),
+                        height: px(58.0),
                         ..default()
                     },
                     HeaderRightKing,
@@ -210,21 +341,21 @@ fn setup_menu(
                 row.spawn((
                     ImageNode::new(rapa_crest),
                     Node {
-                        width: px(42.0),
-                        height: px(42.0),
+                        width: px(40.0),
+                        height: px(40.0),
                         ..default()
                     },
                 ));
             });
 
-            // Tarjeta principal del menú
+            // Tarjeta principal con 4 pestañas limpias
             root.spawn((
                 Node {
-                    width: px(680.0),
+                    width: px(710.0),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Stretch,
-                    row_gap: px(8.0),
-                    padding: UiRect::all(px(15.0)),
+                    row_gap: px(10.0),
+                    padding: UiRect::all(px(16.0)),
                     border: UiRect::all(px(2.0)),
                     border_radius: BorderRadius::all(px(14.0)),
                     ..default()
@@ -233,610 +364,1041 @@ fn setup_menu(
                 BorderColor::all(Color::srgb(0.55, 0.40, 0.24)),
             ))
             .with_children(|card| {
-                // Estilo de piezas
-                card.spawn((
-                    Text::new("Estilo de piezas"),
-                    ui_font(14.5),
-                    TextColor(Color::srgb(0.88, 0.78, 0.62)),
-                ));
-
+                // Barra de pestañas
                 card.spawn(Node {
                     flex_direction: FlexDirection::Row,
-                    column_gap: px(10.0),
+                    column_gap: px(8.0),
                     ..default()
                 })
-                .with_children(|styles| {
-                    let style_opts = [
-                        (
-                            PieceSetStyle::Originarias,
-                            "Originarias (Mapuche vs Rapa Nui)",
-                            origin_king,
-                        ),
-                        (
-                            PieceSetStyle::Clasicas,
-                            "Clásicas (Staunton Blancas vs Negras)",
-                            classic_king,
-                        ),
+                .with_children(|tabs| {
+                    let saved_lbl = if persistence.active_game.is_some() {
+                        "Partidas (1 activa)"
+                    } else {
+                        "Partidas"
+                    };
+                    let tab_items = [
+                        (MenuTab::QuickPlay, "Partida Rápida"),
+                        (MenuTab::Customize, "Personalizar"),
+                        (MenuTab::SavedGames, saved_lbl),
+                        (MenuTab::Options, "Opciones"),
                     ];
-                    for (style, label, icon) in style_opts {
-                        styles
-                            .spawn((
-                                Node {
-                                    flex_grow: 1.0,
-                                    flex_direction: FlexDirection::Row,
-                                    column_gap: px(8.0),
-                                    padding: UiRect::axes(px(10.0), px(8.0)),
-                                    justify_content: JustifyContent::Center,
-                                    align_items: AlignItems::Center,
-                                    border: UiRect::all(px(2.0)),
-                                    border_radius: BorderRadius::all(px(8.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgb(0.20, 0.16, 0.13)),
-                                BorderColor::all(Color::srgb(0.35, 0.27, 0.20)),
-                                MenuAction::SelectPieceStyle(style),
-                                StyleButtonTag(style),
-                            ))
-                            .observe(on_menu_click)
-                            .with_children(|btn| {
-                                btn.spawn((
-                                    ImageNode::new(icon),
-                                    Node {
-                                        width: px(30.0),
-                                        height: px(30.0),
-                                        ..default()
-                                    },
-                                ));
-                                btn.spawn((
-                                    Text::new(label),
-                                    ui_font(13.5),
-                                    TextColor(Color::srgb(0.95, 0.90, 0.82)),
-                                ));
-                            });
+                    for (tab, label) in tab_items {
+                        let active = ui_state.active_tab == tab;
+                        tabs.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                padding: UiRect::axes(px(10.0), px(8.0)),
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(px(1.5)),
+                                border_radius: BorderRadius::all(px(8.0)),
+                                ..default()
+                            },
+                            BackgroundColor(if active {
+                                Color::srgb(0.42, 0.27, 0.14)
+                            } else {
+                                Color::srgb(0.19, 0.15, 0.12)
+                            }),
+                            BorderColor::all(if active {
+                                Color::srgb(0.92, 0.72, 0.36)
+                            } else {
+                                Color::srgb(0.36, 0.28, 0.20)
+                            }),
+                            MenuAction::SelectTab(tab),
+                            TabButtonTag(tab),
+                        ))
+                        .observe(on_menu_click)
+                        .with_child((
+                            Text::new(label),
+                            scaled_font(13.5, ts),
+                            TextColor(Color::srgb(0.96, 0.91, 0.82)),
+                        ));
                     }
                 });
 
-                // Modo de juego
-                card.spawn((
-                    Text::new("Modo de juego"),
-                    ui_font(14.5),
-                    TextColor(Color::srgb(0.88, 0.78, 0.62)),
-                ));
-
-                card.spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: px(10.0),
-                    ..default()
-                })
-                .with_children(|modes| {
-                    let choices = [
-                        (MenuModeChoice::TwoPlayers, "2 Jugadores (Mismo PC)"),
-                        (MenuModeChoice::VsBot, "1 Jugador vs Bot Estratégico"),
-                    ];
-                    for (choice, label) in choices {
-                        modes
-                            .spawn((
-                                Node {
-                                    flex_grow: 1.0,
-                                    padding: UiRect::axes(px(10.0), px(9.0)),
-                                    justify_content: JustifyContent::Center,
-                                    align_items: AlignItems::Center,
-                                    border: UiRect::all(px(2.0)),
-                                    border_radius: BorderRadius::all(px(8.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgb(0.20, 0.16, 0.13)),
-                                BorderColor::all(Color::srgb(0.35, 0.27, 0.20)),
-                                MenuAction::SelectMode(choice),
-                                ModeButtonTag(choice),
-                            ))
-                            .observe(on_menu_click)
-                            .with_child((
-                                Text::new(label),
-                                ui_font(14.0),
-                                TextLayout::justify(Justify::Center),
-                                TextColor(Color::srgb(0.95, 0.90, 0.82)),
-                            ));
-                    }
-                });
-
-                // Selector de perfil de Bot (calificado por dificultad)
+                // ---------------------------------------------------------
+                // PESTAÑA 1: PARTIDA RÁPIDA (1 clic, clara y compacta)
+                // ---------------------------------------------------------
                 card.spawn((
                     Node {
+                        display: if ui_state.active_tab == MenuTab::QuickPlay {
+                            Display::Flex
+                        } else {
+                            Display::None
+                        },
                         flex_direction: FlexDirection::Column,
-                        row_gap: px(6.0),
-                        padding: UiRect::all(px(12.0)),
-                        border: UiRect::all(px(1.5)),
-                        border_radius: BorderRadius::all(px(10.0)),
+                        row_gap: px(10.0),
                         ..default()
                     },
-                    BackgroundColor(Color::srgb(0.11, 0.09, 0.08)),
-                    BorderColor::all(Color::srgb(0.50, 0.37, 0.23)),
-                    BotSelectorPanel,
+                    TabPanelTag(MenuTab::QuickPlay),
                 ))
-                .with_children(|bot_box| {
-                    bot_box
-                        .spawn(Node {
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::SpaceBetween,
-                            column_gap: px(10.0),
-                            ..default()
-                        })
-                        .with_children(|hdr| {
-                            hdr.spawn((
-                                Node {
-                                    padding: UiRect::axes(px(12.0), px(6.0)),
-                                    border: UiRect::all(px(1.5)),
-                                    border_radius: BorderRadius::all(px(6.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgb(0.23, 0.18, 0.14)),
-                                BorderColor::all(Color::srgb(0.60, 0.45, 0.28)),
-                                MenuAction::PrevBot,
-                            ))
-                            .observe(on_menu_click)
-                            .with_child((
-                                Text::new("◀ Anterior"),
-                                ui_font(13.0),
-                                TextColor(Color::srgb(0.96, 0.90, 0.80)),
-                            ));
-
-                            hdr.spawn((
-                                Text::new(bot_title_text(config.bot_index, bot)),
-                                ui_font(15.5),
-                                TextLayout::justify(Justify::Center),
-                                TextColor(Color::srgb(0.96, 0.86, 0.62)),
-                                BotTitleLabel,
-                            ));
-
-                            hdr.spawn((
-                                Node {
-                                    padding: UiRect::axes(px(12.0), px(6.0)),
-                                    border: UiRect::all(px(1.5)),
-                                    border_radius: BorderRadius::all(px(6.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgb(0.23, 0.18, 0.14)),
-                                BorderColor::all(Color::srgb(0.60, 0.45, 0.28)),
-                                MenuAction::NextBot,
-                            ))
-                            .observe(on_menu_click)
-                            .with_child((
-                                Text::new("Siguiente ▶"),
-                                ui_font(13.0),
-                                TextColor(Color::srgb(0.96, 0.90, 0.80)),
-                            ));
-                        });
-
-                    bot_box.spawn((
-                        Text::new(bot_meta_text(bot)),
-                        ui_font(13.0),
-                        TextColor(Color::srgb(0.76, 0.84, 0.66)),
-                        BotMetaLabel,
+                .with_children(|qp| {
+                    qp.spawn((
+                        Text::new(quick_summary_text(config)),
+                        scaled_font(13.5, ts),
+                        TextColor(Color::srgb(0.86, 0.80, 0.70)),
+                        QuickSummaryLabel,
                     ));
-                    bot_box.spawn((
-                        Text::new(bot.summary),
-                        ui_font(12.5),
-                        TextColor(Color::srgb(0.86, 0.81, 0.74)),
-                        BotDescLabel,
-                    ));
-                });
 
-                // Enfrentamiento y selección de bando humano
-                card.spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::SpaceBetween,
-                    column_gap: px(10.0),
-                    ..default()
-                })
-                .with_children(|row| {
-                    row.spawn((
-                        Text::new(matchup_text(&config)),
-                        ui_font(14.0),
-                        TextColor(Color::srgb(0.94, 0.88, 0.78)),
-                        MatchupLabel,
-                    ));
-                    row.spawn((
+                    qp.spawn((
                         Node {
-                            padding: UiRect::axes(px(12.0), px(6.0)),
-                            border: UiRect::all(px(1.5)),
-                            border_radius: BorderRadius::all(px(8.0)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgb(0.25, 0.19, 0.14)),
-                        BorderColor::all(Color::srgb(0.65, 0.48, 0.28)),
-                        MenuAction::SwapFactions,
-                        SwapFactionsBtn,
-                    ))
-                    .observe(on_menu_click)
-                    .with_child((
-                        Text::new("⇄ Intercambiar"),
-                        ui_font(13.0),
-                        TextColor(Color::srgb(0.96, 0.90, 0.78)),
-                    ));
-                });
-
-                // Fila: Selección de bando humano + Control de Tiempo (Reloj)
-                card.spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: px(10.0),
-                    ..default()
-                })
-                .with_children(|row| {
-                    row.spawn((
-                        Node {
-                            flex_grow: 1.0,
-                            padding: UiRect::axes(px(10.0), px(7.0)),
+                            padding: UiRect::axes(px(18.0), px(14.0)),
                             justify_content: JustifyContent::Center,
-                            border: UiRect::all(px(1.5)),
-                            border_radius: BorderRadius::all(px(8.0)),
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(px(2.0)),
+                            border_radius: BorderRadius::all(px(10.0)),
                             ..default()
                         },
-                        BackgroundColor(Color::srgb(0.20, 0.16, 0.13)),
-                        BorderColor::all(Color::srgb(0.50, 0.38, 0.24)),
-                        MenuAction::ToggleHumanColor,
-                        HumanSideButton,
+                        BackgroundColor(Color::srgb(0.62, 0.39, 0.18)),
+                        BorderColor::all(Color::srgb(0.94, 0.76, 0.44)),
+                        MenuAction::QuickStartVsBot,
                     ))
                     .observe(on_menu_click)
                     .with_child((
-                        Text::new(human_side_text(&config)),
-                        ui_font(12.5),
-                        TextColor(Color::srgb(0.94, 0.88, 0.78)),
-                        HumanSideLabel,
+                        Text::new("▶  Partida Rápida vs Bot (Enter)"),
+                        scaled_font(18.0, ts),
+                        TextColor(Color::WHITE),
                     ));
 
-                    row.spawn((
-                        Node {
-                            flex_grow: 1.0,
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::SpaceBetween,
-                            column_gap: px(6.0),
-                            padding: UiRect::axes(px(8.0), px(5.0)),
-                            border: UiRect::all(px(1.5)),
-                            border_radius: BorderRadius::all(px(8.0)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgb(0.18, 0.15, 0.13)),
-                        BorderColor::all(Color::srgb(0.50, 0.38, 0.24)),
-                    ))
-                    .with_children(|clock_row| {
-                        clock_row
-                            .spawn((
-                                Node {
-                                    padding: UiRect::axes(px(8.0), px(3.0)),
-                                    border: UiRect::all(px(1.0)),
-                                    border_radius: BorderRadius::all(px(5.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgb(0.24, 0.19, 0.14)),
-                                BorderColor::all(Color::srgb(0.58, 0.43, 0.27)),
-                                MenuAction::PrevTimeControl,
-                            ))
-                            .observe(on_menu_click)
-                            .with_child((
-                                Text::new("◀"),
-                                ui_font(12.0),
-                                TextColor(Color::srgb(0.95, 0.90, 0.80)),
-                            ));
-
-                        clock_row.spawn((
-                            Text::new(format!("Reloj: {}", config.time_control.label())),
-                            ui_font(12.5),
-                            TextLayout::justify(Justify::Center),
-                            TextColor(Color::srgb(0.95, 0.88, 0.74)),
-                            TimeControlLabel,
+                    qp.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: px(10.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        row.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                padding: UiRect::axes(px(12.0), px(10.0)),
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(px(1.5)),
+                                border_radius: BorderRadius::all(px(8.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.24, 0.19, 0.14)),
+                            BorderColor::all(Color::srgb(0.62, 0.47, 0.28)),
+                            MenuAction::QuickStartTwoPlayers,
+                        ))
+                        .observe(on_menu_click)
+                        .with_child((
+                            Text::new("2 Jugadores Rápida (Mismo PC)"),
+                            scaled_font(14.0, ts),
+                            TextColor(Color::srgb(0.96, 0.90, 0.80)),
                         ));
 
-                        clock_row
-                            .spawn((
-                                Node {
-                                    padding: UiRect::axes(px(8.0), px(3.0)),
-                                    border: UiRect::all(px(1.0)),
-                                    border_radius: BorderRadius::all(px(5.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgb(0.24, 0.19, 0.14)),
-                                BorderColor::all(Color::srgb(0.58, 0.43, 0.27)),
-                                MenuAction::NextTimeControl,
-                            ))
-                            .observe(on_menu_click)
-                            .with_child((
-                                Text::new("▶"),
-                                ui_font(12.0),
-                                TextColor(Color::srgb(0.95, 0.90, 0.80)),
-                            ));
+                        row.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                padding: UiRect::axes(px(12.0), px(10.0)),
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(px(1.5)),
+                                border_radius: BorderRadius::all(px(8.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.19, 0.16, 0.13)),
+                            BorderColor::all(Color::srgb(0.50, 0.38, 0.24)),
+                            MenuAction::SelectTab(MenuTab::Customize),
+                        ))
+                        .observe(on_menu_click)
+                        .with_child((
+                            Text::new("Configurar Pueblo, Bot y Reloj..."),
+                            scaled_font(13.5, ts),
+                            TextColor(Color::srgb(0.92, 0.84, 0.72)),
+                        ));
+                    });
+
+                    // Accesos rápidos útiles
+                    qp.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: px(10.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        row.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                padding: UiRect::axes(px(12.0), px(8.0)),
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(px(1.5)),
+                                border_radius: BorderRadius::all(px(8.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.18, 0.15, 0.13)),
+                            BorderColor::all(Color::srgb(0.55, 0.43, 0.28)),
+                            MenuAction::OpenStrategies,
+                        ))
+                        .observe(on_menu_click)
+                        .with_child((
+                            Text::new(format!(
+                                "Biblioteca de Estrategias ({})",
+                                STRATEGY_CATALOG.len()
+                            )),
+                            scaled_font(13.0, ts),
+                            TextColor(Color::srgb(0.95, 0.87, 0.70)),
+                        ));
+
+                        row.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                padding: UiRect::axes(px(12.0), px(8.0)),
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(px(1.5)),
+                                border_radius: BorderRadius::all(px(8.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.18, 0.15, 0.13)),
+                            BorderColor::all(Color::srgb(0.45, 0.35, 0.24)),
+                            MenuAction::ToggleFullscreen,
+                        ))
+                        .observe(on_menu_click)
+                        .with_child((
+                            Text::new("Pantalla Completa (F11)"),
+                            scaled_font(13.0, ts),
+                            TextColor(Color::srgb(0.88, 0.82, 0.72)),
+                            FullscreenMenuLabel,
+                        ));
                     });
                 });
 
-                // Perfil de reglas (Casual / Entrenamiento / Competitivo FIDE)
+                // ---------------------------------------------------------
+                // PESTAÑA 2: PERSONALIZAR PARTIDA
+                // ---------------------------------------------------------
                 card.spawn((
                     Node {
+                        display: if ui_state.active_tab == MenuTab::Customize {
+                            Display::Flex
+                        } else {
+                            Display::None
+                        },
                         flex_direction: FlexDirection::Column,
-                        row_gap: px(3.0),
-                        padding: UiRect::axes(px(10.0), px(6.0)),
+                        row_gap: px(8.0),
+                        ..default()
+                    },
+                    TabPanelTag(MenuTab::Customize),
+                ))
+                .with_children(|cust| {
+                    // Estilo de piezas
+                    cust.spawn((
+                        Text::new("Estilo de piezas"),
+                        scaled_font(13.5, ts),
+                        TextColor(Color::srgb(0.88, 0.78, 0.62)),
+                    ));
+                    cust.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: px(10.0),
+                        ..default()
+                    })
+                    .with_children(|styles| {
+                        let style_opts = [
+                            (
+                                PieceSetStyle::Originarias,
+                                "Originarias (Mapuche vs Rapa Nui)",
+                                origin_king,
+                            ),
+                            (
+                                PieceSetStyle::Clasicas,
+                                "Clásicas (Staunton Blancas vs Negras)",
+                                classic_king,
+                            ),
+                        ];
+                        for (style, label, icon) in style_opts {
+                            styles
+                                .spawn((
+                                    Node {
+                                        flex_grow: 1.0,
+                                        flex_direction: FlexDirection::Row,
+                                        column_gap: px(8.0),
+                                        padding: UiRect::axes(px(10.0), px(7.0)),
+                                        justify_content: JustifyContent::Center,
+                                        align_items: AlignItems::Center,
+                                        border: UiRect::all(px(2.0)),
+                                        border_radius: BorderRadius::all(px(8.0)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgb(0.20, 0.16, 0.13)),
+                                    BorderColor::all(Color::srgb(0.35, 0.27, 0.20)),
+                                    MenuAction::SelectPieceStyle(style),
+                                    StyleButtonTag(style),
+                                ))
+                                .observe(on_menu_click)
+                                .with_children(|btn| {
+                                    btn.spawn((
+                                        ImageNode::new(icon),
+                                        Node {
+                                            width: px(28.0),
+                                            height: px(28.0),
+                                            ..default()
+                                        },
+                                    ));
+                                    btn.spawn((
+                                        Text::new(label),
+                                        scaled_font(13.0, ts),
+                                        TextColor(Color::srgb(0.95, 0.90, 0.82)),
+                                    ));
+                                });
+                        }
+                    });
+
+                    // Modo
+                    cust.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: px(10.0),
+                        ..default()
+                    })
+                    .with_children(|modes| {
+                        let choices = [
+                            (MenuModeChoice::TwoPlayers, "2 Jugadores (Mismo PC)"),
+                            (MenuModeChoice::VsBot, "1 Jugador vs Bot Estratégico"),
+                        ];
+                        for (choice, label) in choices {
+                            modes
+                                .spawn((
+                                    Node {
+                                        flex_grow: 1.0,
+                                        padding: UiRect::axes(px(10.0), px(8.0)),
+                                        justify_content: JustifyContent::Center,
+                                        align_items: AlignItems::Center,
+                                        border: UiRect::all(px(2.0)),
+                                        border_radius: BorderRadius::all(px(8.0)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgb(0.20, 0.16, 0.13)),
+                                    BorderColor::all(Color::srgb(0.35, 0.27, 0.20)),
+                                    MenuAction::SelectMode(choice),
+                                    ModeButtonTag(choice),
+                                ))
+                                .observe(on_menu_click)
+                                .with_child((
+                                    Text::new(label),
+                                    scaled_font(13.5, ts),
+                                    TextColor(Color::srgb(0.95, 0.90, 0.82)),
+                                ));
+                        }
+                    });
+
+                    // Selector de bot
+                    cust.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(4.0),
+                            padding: UiRect::all(px(10.0)),
+                            border: UiRect::all(px(1.5)),
+                            border_radius: BorderRadius::all(px(10.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.11, 0.09, 0.08)),
+                        BorderColor::all(Color::srgb(0.50, 0.37, 0.23)),
+                        BotSelectorPanel,
+                    ))
+                    .with_children(|bot_box| {
+                        bot_box
+                            .spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::SpaceBetween,
+                                column_gap: px(10.0),
+                                ..default()
+                            })
+                            .with_children(|hdr| {
+                                hdr.spawn((
+                                    Node {
+                                        padding: UiRect::axes(px(10.0), px(5.0)),
+                                        border: UiRect::all(px(1.5)),
+                                        border_radius: BorderRadius::all(px(6.0)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgb(0.23, 0.18, 0.14)),
+                                    BorderColor::all(Color::srgb(0.60, 0.45, 0.28)),
+                                    MenuAction::PrevBot,
+                                ))
+                                .observe(on_menu_click)
+                                .with_child((
+                                    Text::new("◀ Anterior"),
+                                    scaled_font(12.5, ts),
+                                    TextColor(Color::srgb(0.96, 0.90, 0.80)),
+                                ));
+
+                                hdr.spawn((
+                                    Text::new(bot_title_text(config.bot_index, bot)),
+                                    scaled_font(15.0, ts),
+                                    TextLayout::justify(Justify::Center),
+                                    TextColor(Color::srgb(0.96, 0.86, 0.62)),
+                                    BotTitleLabel,
+                                ));
+
+                                hdr.spawn((
+                                    Node {
+                                        padding: UiRect::axes(px(10.0), px(5.0)),
+                                        border: UiRect::all(px(1.5)),
+                                        border_radius: BorderRadius::all(px(6.0)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgb(0.23, 0.18, 0.14)),
+                                    BorderColor::all(Color::srgb(0.60, 0.45, 0.28)),
+                                    MenuAction::NextBot,
+                                ))
+                                .observe(on_menu_click)
+                                .with_child((
+                                    Text::new("Siguiente ▶"),
+                                    scaled_font(12.5, ts),
+                                    TextColor(Color::srgb(0.96, 0.90, 0.80)),
+                                ));
+                            });
+
+                        bot_box.spawn((
+                            Text::new(bot_meta_text(bot)),
+                            scaled_font(12.5, ts),
+                            TextColor(Color::srgb(0.76, 0.84, 0.66)),
+                            BotMetaLabel,
+                        ));
+                        bot_box.spawn((
+                            Text::new(bot.summary),
+                            scaled_font(12.0, ts),
+                            TextColor(Color::srgb(0.86, 0.81, 0.74)),
+                            BotDescLabel,
+                        ));
+                    });
+
+                    // Enfrentamiento + intercambiar
+                    cust.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        column_gap: px(10.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        row.spawn((
+                            Text::new(matchup_text(config)),
+                            scaled_font(13.5, ts),
+                            TextColor(Color::srgb(0.94, 0.88, 0.78)),
+                            MatchupLabel,
+                        ));
+                        row.spawn((
+                            Node {
+                                padding: UiRect::axes(px(10.0), px(5.0)),
+                                border: UiRect::all(px(1.5)),
+                                border_radius: BorderRadius::all(px(8.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.25, 0.19, 0.14)),
+                            BorderColor::all(Color::srgb(0.65, 0.48, 0.28)),
+                            MenuAction::SwapFactions,
+                            SwapFactionsBtn,
+                        ))
+                        .observe(on_menu_click)
+                        .with_child((
+                            Text::new("⇄ Intercambiar"),
+                            scaled_font(12.5, ts),
+                            TextColor(Color::srgb(0.96, 0.90, 0.78)),
+                        ));
+                    });
+
+                    // Bando + Reloj
+                    cust.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: px(10.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        row.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                padding: UiRect::axes(px(10.0), px(7.0)),
+                                justify_content: JustifyContent::Center,
+                                border: UiRect::all(px(1.5)),
+                                border_radius: BorderRadius::all(px(8.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.20, 0.16, 0.13)),
+                            BorderColor::all(Color::srgb(0.50, 0.38, 0.24)),
+                            MenuAction::ToggleHumanColor,
+                            HumanSideButton,
+                        ))
+                        .observe(on_menu_click)
+                        .with_child((
+                            Text::new(human_side_text(config)),
+                            scaled_font(12.0, ts),
+                            TextColor(Color::srgb(0.94, 0.88, 0.78)),
+                            HumanSideLabel,
+                        ));
+
+                        row.spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::SpaceBetween,
+                                column_gap: px(6.0),
+                                padding: UiRect::axes(px(8.0), px(5.0)),
+                                border: UiRect::all(px(1.5)),
+                                border_radius: BorderRadius::all(px(8.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.18, 0.15, 0.13)),
+                            BorderColor::all(Color::srgb(0.50, 0.38, 0.24)),
+                        ))
+                        .with_children(|clock_row| {
+                            spawn_step_btn(clock_row, MenuAction::PrevTimeControl, "◀", ts);
+                            clock_row.spawn((
+                                Text::new(format!("Reloj: {}", config.time_control.label())),
+                                scaled_font(12.5, ts),
+                                TextLayout::justify(Justify::Center),
+                                TextColor(Color::srgb(0.95, 0.88, 0.74)),
+                                TimeControlLabel,
+                            ));
+                            spawn_step_btn(clock_row, MenuAction::NextTimeControl, "▶", ts);
+                        });
+                    });
+
+                    // Perfil de reglas
+                    cust.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(3.0),
+                            padding: UiRect::axes(px(10.0), px(6.0)),
+                            border: UiRect::all(px(1.2)),
+                            border_radius: BorderRadius::all(px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.16, 0.13, 0.11)),
+                        BorderColor::all(Color::srgb(0.45, 0.35, 0.23)),
+                    ))
+                    .with_children(|prof_box| {
+                        prof_box
+                            .spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::SpaceBetween,
+                                column_gap: px(8.0),
+                                ..default()
+                            })
+                            .with_children(|row| {
+                                spawn_step_btn(row, MenuAction::PrevRuleProfile, "◀", ts);
+                                row.spawn((
+                                    Text::new(format!("Reglas: {}", config.rule_profile.label())),
+                                    scaled_font(13.0, ts),
+                                    TextLayout::justify(Justify::Center),
+                                    TextColor(Color::srgb(0.96, 0.88, 0.68)),
+                                    RuleProfileLabel,
+                                ));
+                                spawn_step_btn(row, MenuAction::NextRuleProfile, "▶", ts);
+                            });
+
+                        prof_box.spawn((
+                            Text::new(config.rule_profile.description()),
+                            scaled_font(11.0, ts),
+                            TextColor(Color::srgb(0.79, 0.74, 0.65)),
+                            RuleProfileDescLabel,
+                        ));
+                    });
+
+                    cust.spawn((
+                        Node {
+                            padding: UiRect::axes(px(20.0), px(10.0)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(px(2.0)),
+                            border_radius: BorderRadius::all(px(10.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.62, 0.39, 0.18)),
+                        BorderColor::all(Color::srgb(0.90, 0.72, 0.42)),
+                        MenuAction::StartGame,
+                    ))
+                    .observe(on_menu_click)
+                    .with_child((
+                        Text::new("Comenzar Partida Personalizada"),
+                        scaled_font(16.5, ts),
+                        TextColor(Color::WHITE),
+                    ));
+                });
+
+                // ---------------------------------------------------------
+                // PESTAÑA 3: PARTIDAS GUARDADAS E IMPORTACIÓN (SQLite local)
+                // ---------------------------------------------------------
+                card.spawn((
+                    Node {
+                        display: if ui_state.active_tab == MenuTab::SavedGames {
+                            Display::Flex
+                        } else {
+                            Display::None
+                        },
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(8.0),
+                        padding: UiRect::all(px(10.0)),
                         border: UiRect::all(px(1.2)),
                         border_radius: BorderRadius::all(px(8.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgb(0.16, 0.13, 0.11)),
-                    BorderColor::all(Color::srgb(0.45, 0.35, 0.23)),
+                    BackgroundColor(Color::srgb(0.11, 0.09, 0.08)),
+                    BorderColor::all(Color::srgb(0.38, 0.29, 0.20)),
+                    TabPanelTag(MenuTab::SavedGames),
                 ))
-                .with_children(|prof_box| {
-                    prof_box
+                .with_children(|saved| {
+                    if let Some(ref notice) = persistence.recovery_notice {
+                        saved.spawn((
+                            Text::new(format!("Aviso de recuperación: {notice}")),
+                            scaled_font(11.5, ts),
+                            TextColor(Color::srgb(0.98, 0.72, 0.36)),
+                        ));
+                    }
+
+                    // Continuar partida activa
+                    if let Some(ref active) = persistence.active_game {
+                        saved
+                            .spawn((
+                                Node {
+                                    flex_direction: FlexDirection::Row,
+                                    align_items: AlignItems::Center,
+                                    justify_content: JustifyContent::SpaceBetween,
+                                    column_gap: px(8.0),
+                                    padding: UiRect::axes(px(10.0), px(8.0)),
+                                    border: UiRect::all(px(1.5)),
+                                    border_radius: BorderRadius::all(px(8.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgb(0.18, 0.29, 0.19)),
+                                BorderColor::all(Color::srgb(0.45, 0.76, 0.44)),
+                                MenuAction::ResumeActiveGame,
+                            ))
+                            .observe(on_menu_click)
+                            .with_children(|r| {
+                                r.spawn((
+                                    Text::new(format!("▶ Continuar: {}", active.summary_line())),
+                                    scaled_font(12.5, ts),
+                                    TextColor(Color::WHITE),
+                                ));
+                                r.spawn((
+                                    Text::new("Reanudar"),
+                                    scaled_font(12.5, ts),
+                                    TextColor(Color::srgb(0.84, 0.98, 0.80)),
+                                ));
+                            });
+                    } else {
+                        saved.spawn((
+                            Text::new("No hay partida interrumpida en curso."),
+                            scaled_font(12.0, ts),
+                            TextColor(Color::srgb(0.72, 0.66, 0.58)),
+                        ));
+                    }
+
+                    // Importación PGN / FEN y carpetas
+                    saved
                         .spawn(Node {
                             flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::SpaceBetween,
+                            column_gap: px(6.0),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            let chips = [
+                                (MenuAction::ImportClipboard, "Importar PGN/FEN (Portapapeles)"),
+                                (MenuAction::ImportLatestPgn, "Cargar último .pgn"),
+                                (MenuAction::OpenPgnFolder, "Carpeta PGN"),
+                                (MenuAction::OpenDataFolder, "Carpeta DB"),
+                            ];
+                            for (act, lbl) in chips {
+                                row.spawn((
+                                    Node {
+                                        flex_grow: 1.0,
+                                        padding: UiRect::axes(px(6.0), px(6.0)),
+                                        justify_content: JustifyContent::Center,
+                                        border: UiRect::all(px(1.2)),
+                                        border_radius: BorderRadius::all(px(6.0)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgb(0.21, 0.17, 0.13)),
+                                    BorderColor::all(Color::srgb(0.54, 0.41, 0.25)),
+                                    act,
+                                ))
+                                .observe(on_menu_click)
+                                .with_child((
+                                    Text::new(lbl),
+                                    scaled_font(11.5, ts),
+                                    TextColor(Color::srgb(0.94, 0.88, 0.78)),
+                                ));
+                            }
+                        });
+
+                    if let Some(ref msg) = persistence.status_message {
+                        saved.spawn((
+                            Text::new(msg.clone()),
+                            scaled_font(11.5, ts),
+                            TextColor(Color::srgb(0.96, 0.78, 0.45)),
+                        ));
+                    }
+
+                    // Historial reciente con favoritos
+                    saved.spawn((
+                        Text::new(format!(
+                            "Historial guardado ({} partidas, ★ favoritos primero):",
+                            persistence.history.len()
+                        )),
+                        scaled_font(12.5, ts),
+                        TextColor(Color::srgb(0.90, 0.82, 0.68)),
+                    ));
+
+                    if persistence.history.is_empty() {
+                        saved.spawn((
+                            Text::new("Aún no hay partidas terminadas en la base local."),
+                            scaled_font(11.5, ts),
+                            TextColor(Color::srgb(0.68, 0.62, 0.54)),
+                        ));
+                    } else {
+                        for entry in persistence.history.iter().take(4) {
+                            let star = if entry.favorite { "★" } else { "☆" };
+                            saved
+                                .spawn(Node {
+                                    flex_direction: FlexDirection::Row,
+                                    align_items: AlignItems::Center,
+                                    column_gap: px(6.0),
+                                    padding: UiRect::axes(px(8.0), px(5.0)),
+                                    border: UiRect::all(px(1.0)),
+                                    border_radius: BorderRadius::all(px(6.0)),
+                                    ..default()
+                                })
+                                .insert(BackgroundColor(Color::srgb(0.16, 0.13, 0.11)))
+                                .insert(BorderColor::all(Color::srgb(0.35, 0.27, 0.20)))
+                                .with_children(|row| {
+                                    row.spawn((
+                                        Node {
+                                            padding: UiRect::axes(px(7.0), px(3.0)),
+                                            border: UiRect::all(px(1.0)),
+                                            border_radius: BorderRadius::all(px(4.0)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(Color::srgb(0.24, 0.19, 0.13)),
+                                        BorderColor::all(Color::srgb(0.65, 0.50, 0.26)),
+                                        MenuAction::ToggleHistoryFav(entry.id),
+                                    ))
+                                    .observe(on_menu_click)
+                                    .with_child((
+                                        Text::new(star),
+                                        scaled_font(12.5, ts),
+                                        TextColor(Color::srgb(0.98, 0.84, 0.36)),
+                                    ));
+
+                                    row.spawn((
+                                        Node {
+                                            flex_grow: 1.0,
+                                            ..default()
+                                        },
+                                    ))
+                                    .with_child((
+                                        Text::new(format!(
+                                            "{} • [{}] ({} jug.)",
+                                            entry.title,
+                                            entry.result,
+                                            entry.snapshot.moves_uci.len()
+                                        )),
+                                        scaled_font(11.5, ts),
+                                        TextColor(Color::srgb(0.90, 0.85, 0.76)),
+                                    ));
+
+                                    for (act, lbl) in [
+                                        (MenuAction::LoadHistoryReview(entry.id), "Revisar"),
+                                        (MenuAction::LoadHistoryPlay(entry.id), "Jugar"),
+                                        (MenuAction::DeleteHistory(entry.id), "X"),
+                                    ] {
+                                        row.spawn((
+                                            Node {
+                                                padding: UiRect::axes(px(7.0), px(3.0)),
+                                                border: UiRect::all(px(1.0)),
+                                                border_radius: BorderRadius::all(px(4.0)),
+                                                ..default()
+                                            },
+                                            BackgroundColor(Color::srgb(0.23, 0.18, 0.14)),
+                                            BorderColor::all(Color::srgb(0.50, 0.38, 0.25)),
+                                            act,
+                                        ))
+                                        .observe(on_menu_click)
+                                        .with_child((
+                                            Text::new(lbl),
+                                            scaled_font(11.0, ts),
+                                            TextColor(Color::srgb(0.95, 0.90, 0.82)),
+                                        ));
+                                    }
+                                });
+                        }
+                    }
+                });
+
+                // ---------------------------------------------------------
+                // PESTAÑA 4: OPCIONES, ACCESIBILIDAD Y ACTUALIZACIONES
+                // ---------------------------------------------------------
+                card.spawn((
+                    Node {
+                        display: if ui_state.active_tab == MenuTab::Options {
+                            Display::Flex
+                        } else {
+                            Display::None
+                        },
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(10.0),
+                        ..default()
+                    },
+                    TabPanelTag(MenuTab::Options),
+                ))
+                .with_children(|opts| {
+                    // Accesibilidad y audio
+                    opts.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(8.0),
+                            padding: UiRect::all(px(11.0)),
+                            border: UiRect::all(px(1.5)),
+                            border_radius: BorderRadius::all(px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.11, 0.09, 0.08)),
+                        BorderColor::all(Color::srgb(0.42, 0.32, 0.21)),
+                    ))
+                    .with_children(|acc| {
+                        acc.spawn((
+                            Text::new("Accesibilidad, Texto y Sonido"),
+                            scaled_font(14.0, ts),
+                            TextColor(Color::srgb(0.95, 0.87, 0.70)),
+                        ));
+                        acc.spawn(Node {
+                            flex_direction: FlexDirection::Row,
                             column_gap: px(8.0),
                             ..default()
                         })
                         .with_children(|row| {
                             row.spawn((
                                 Node {
-                                    padding: UiRect::axes(px(8.0), px(3.0)),
-                                    border: UiRect::all(px(1.0)),
-                                    border_radius: BorderRadius::all(px(5.0)),
+                                    flex_grow: 1.0,
+                                    padding: UiRect::axes(px(8.0), px(7.0)),
+                                    justify_content: JustifyContent::Center,
+                                    border: UiRect::all(px(1.2)),
+                                    border_radius: BorderRadius::all(px(6.0)),
                                     ..default()
                                 },
-                                BackgroundColor(Color::srgb(0.24, 0.19, 0.14)),
-                                BorderColor::all(Color::srgb(0.58, 0.43, 0.27)),
-                                MenuAction::PrevRuleProfile,
+                                BackgroundColor(Color::srgb(0.22, 0.17, 0.13)),
+                                BorderColor::all(Color::srgb(0.56, 0.43, 0.27)),
+                                MenuAction::CycleTextScale,
                             ))
                             .observe(on_menu_click)
                             .with_child((
-                                Text::new("◀"),
-                                ui_font(12.0),
+                                Text::new(format!("Texto: {}", prefs.text_scale_label())),
+                                scaled_font(12.5, ts),
                                 TextColor(Color::srgb(0.95, 0.90, 0.80)),
-                            ));
-
-                            row.spawn((
-                                Text::new(format!("Reglas: {}", config.rule_profile.label())),
-                                ui_font(13.0),
-                                TextLayout::justify(Justify::Center),
-                                TextColor(Color::srgb(0.96, 0.88, 0.68)),
-                                RuleProfileLabel,
+                                TextScaleLabel,
                             ));
 
                             row.spawn((
                                 Node {
-                                    padding: UiRect::axes(px(8.0), px(3.0)),
-                                    border: UiRect::all(px(1.0)),
-                                    border_radius: BorderRadius::all(px(5.0)),
+                                    flex_grow: 1.0,
+                                    padding: UiRect::axes(px(8.0), px(7.0)),
+                                    justify_content: JustifyContent::Center,
+                                    border: UiRect::all(px(1.2)),
+                                    border_radius: BorderRadius::all(px(6.0)),
                                     ..default()
                                 },
-                                BackgroundColor(Color::srgb(0.24, 0.19, 0.14)),
-                                BorderColor::all(Color::srgb(0.58, 0.43, 0.27)),
-                                MenuAction::NextRuleProfile,
+                                BackgroundColor(Color::srgb(0.22, 0.17, 0.13)),
+                                BorderColor::all(Color::srgb(0.56, 0.43, 0.27)),
+                                MenuAction::CycleVolume,
                             ))
                             .observe(on_menu_click)
                             .with_child((
-                                Text::new("▶"),
-                                ui_font(12.0),
+                                Text::new(format!("Volumen: {}", prefs.volume_label())),
+                                scaled_font(12.5, ts),
                                 TextColor(Color::srgb(0.95, 0.90, 0.80)),
+                                VolumeLabel,
+                            ));
+
+                            row.spawn((
+                                Node {
+                                    flex_grow: 1.0,
+                                    padding: UiRect::axes(px(8.0), px(7.0)),
+                                    justify_content: JustifyContent::Center,
+                                    border: UiRect::all(px(1.2)),
+                                    border_radius: BorderRadius::all(px(6.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgb(0.22, 0.17, 0.13)),
+                                BorderColor::all(Color::srgb(0.56, 0.43, 0.27)),
+                                MenuAction::ToggleReduceMotion,
+                            ))
+                            .observe(on_menu_click)
+                            .with_child((
+                                Text::new(reduce_motion_text(prefs.reduce_motion)),
+                                scaled_font(12.5, ts),
+                                TextColor(Color::srgb(0.95, 0.90, 0.80)),
+                                ReduceMotionLabel,
                             ));
                         });
+                    });
 
-                    prof_box.spawn((
-                        Text::new(config.rule_profile.description()),
-                        ui_font(11.0),
-                        TextColor(Color::srgb(0.79, 0.74, 0.65)),
-                        RuleProfileDescLabel,
-                    ));
-                });
-
-                // Fila utilitaria: Biblioteca de Estrategias + Pantalla Completa
-                card.spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: px(10.0),
-                    ..default()
-                })
-                .with_children(|row| {
-                    row.spawn((
+                    // Actualizaciones desde GitHub
+                    opts.spawn((
                         Node {
-                            flex_grow: 1.0,
-                            padding: UiRect::axes(px(12.0), px(8.0)),
-                            justify_content: JustifyContent::Center,
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(7.0),
+                            padding: UiRect::all(px(11.0)),
                             border: UiRect::all(px(1.5)),
                             border_radius: BorderRadius::all(px(8.0)),
                             ..default()
                         },
-                        BackgroundColor(Color::srgb(0.18, 0.15, 0.13)),
-                        BorderColor::all(Color::srgb(0.55, 0.43, 0.28)),
-                        MenuAction::OpenStrategies,
+                        BackgroundColor(Color::srgb(0.11, 0.09, 0.08)),
+                        BorderColor::all(Color::srgb(0.38, 0.29, 0.20)),
                     ))
-                    .observe(on_menu_click)
-                    .with_child((
-                        Text::new(format!("Biblioteca de Estrategias ({})", STRATEGY_CATALOG.len())),
-                        ui_font(13.5),
-                        TextColor(Color::srgb(0.95, 0.87, 0.70)),
-                    ));
-
-                    row.spawn((
-                        Node {
-                            flex_grow: 1.0,
-                            padding: UiRect::axes(px(12.0), px(8.0)),
-                            justify_content: JustifyContent::Center,
-                            border: UiRect::all(px(1.5)),
-                            border_radius: BorderRadius::all(px(8.0)),
+                    .with_children(|upd| {
+                        upd.spawn((
+                            Text::new(updater.status_line()),
+                            scaled_font(13.0, ts),
+                            TextColor(Color::srgb(0.90, 0.84, 0.72)),
+                            UpdateStatusLabel,
+                        ));
+                        upd.spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: px(7.0),
                             ..default()
-                        },
-                        BackgroundColor(Color::srgb(0.18, 0.15, 0.13)),
-                        BorderColor::all(Color::srgb(0.45, 0.35, 0.24)),
-                        MenuAction::ToggleFullscreen,
-                    ))
-                    .observe(on_menu_click)
-                    .with_child((
-                        Text::new("Pantalla Completa (F11)"),
-                        ui_font(13.5),
-                        TextColor(Color::srgb(0.88, 0.82, 0.72)),
-                        FullscreenMenuLabel,
-                    ));
-                });
+                        })
+                        .with_children(|row| {
+                            row.spawn((
+                                Node {
+                                    padding: UiRect::axes(px(10.0), px(6.0)),
+                                    justify_content: JustifyContent::Center,
+                                    border: UiRect::all(px(1.2)),
+                                    border_radius: BorderRadius::all(px(6.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgb(0.22, 0.17, 0.13)),
+                                BorderColor::all(Color::srgb(0.56, 0.43, 0.27)),
+                                MenuAction::CheckUpdatesNow,
+                            ))
+                            .observe(on_menu_click)
+                            .with_child((
+                                Text::new("Buscar actualizaciones"),
+                                scaled_font(12.5, ts),
+                                TextColor(Color::srgb(0.95, 0.89, 0.78)),
+                            ));
 
-                // Panel de actualizaciones desde GitHub
-                card.spawn((
-                    Node {
-                        flex_direction: FlexDirection::Column,
-                        row_gap: px(6.0),
-                        padding: UiRect::all(px(9.0)),
-                        border: UiRect::all(px(1.5)),
-                        border_radius: BorderRadius::all(px(8.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb(0.11, 0.09, 0.08)),
-                    BorderColor::all(Color::srgb(0.38, 0.29, 0.20)),
-                ))
-                .with_children(|upd| {
-                    upd.spawn((
-                        Text::new(updater.status_line()),
-                        ui_font(12.5),
-                        TextColor(Color::srgb(0.90, 0.84, 0.72)),
-                        UpdateStatusLabel,
-                    ));
-                    upd.spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: px(7.0),
-                        ..default()
-                    })
-                    .with_children(|row| {
-                        row.spawn((
-                            Node {
-                                padding: UiRect::axes(px(10.0), px(5.0)),
-                                justify_content: JustifyContent::Center,
-                                border: UiRect::all(px(1.2)),
-                                border_radius: BorderRadius::all(px(6.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.22, 0.17, 0.13)),
-                            BorderColor::all(Color::srgb(0.56, 0.43, 0.27)),
-                            MenuAction::CheckUpdatesNow,
-                        ))
-                        .observe(on_menu_click)
-                        .with_child((
-                            Text::new("Buscar actualizaciones"),
-                            ui_font(12.0),
-                            TextColor(Color::srgb(0.95, 0.89, 0.78)),
-                        ));
+                            let check_on = updater.prefs.auto_check_on_startup;
+                            row.spawn((
+                                Node {
+                                    flex_grow: 1.0,
+                                    padding: UiRect::axes(px(8.0), px(6.0)),
+                                    justify_content: JustifyContent::Center,
+                                    border: UiRect::all(px(1.2)),
+                                    border_radius: BorderRadius::all(px(6.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(if check_on {
+                                    Color::srgb(0.20, 0.29, 0.19)
+                                } else {
+                                    Color::srgb(0.18, 0.15, 0.13)
+                                }),
+                                BorderColor::all(if check_on {
+                                    Color::srgb(0.46, 0.72, 0.42)
+                                } else {
+                                    Color::srgb(0.38, 0.30, 0.22)
+                                }),
+                                MenuAction::ToggleAutoCheck,
+                                AutoCheckBtn,
+                            ))
+                            .observe(on_menu_click)
+                            .with_child((
+                                Text::new(auto_check_text(check_on)),
+                                scaled_font(12.5, ts),
+                                TextColor(Color::srgb(0.92, 0.90, 0.82)),
+                                AutoCheckLabel,
+                            ));
 
-                        let check_on = updater.prefs.auto_check_on_startup;
-                        row.spawn((
-                            Node {
-                                flex_grow: 1.0,
-                                padding: UiRect::axes(px(8.0), px(5.0)),
-                                justify_content: JustifyContent::Center,
-                                border: UiRect::all(px(1.2)),
-                                border_radius: BorderRadius::all(px(6.0)),
-                                ..default()
-                            },
-                            BackgroundColor(if check_on {
-                                Color::srgb(0.20, 0.29, 0.19)
-                            } else {
-                                Color::srgb(0.18, 0.15, 0.13)
-                            }),
-                            BorderColor::all(if check_on {
-                                Color::srgb(0.46, 0.72, 0.42)
-                            } else {
-                                Color::srgb(0.38, 0.30, 0.22)
-                            }),
-                            MenuAction::ToggleAutoCheck,
-                            AutoCheckBtn,
-                        ))
-                        .observe(on_menu_click)
-                        .with_child((
-                            Text::new(auto_check_text(check_on)),
-                            ui_font(12.0),
-                            TextColor(Color::srgb(0.92, 0.90, 0.82)),
-                            AutoCheckLabel,
-                        ));
+                            let auto_on = updater.prefs.auto_install;
+                            row.spawn((
+                                Node {
+                                    flex_grow: 1.0,
+                                    padding: UiRect::axes(px(8.0), px(6.0)),
+                                    justify_content: JustifyContent::Center,
+                                    border: UiRect::all(px(1.2)),
+                                    border_radius: BorderRadius::all(px(6.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(if auto_on {
+                                    Color::srgb(0.20, 0.29, 0.19)
+                                } else {
+                                    Color::srgb(0.18, 0.15, 0.13)
+                                }),
+                                BorderColor::all(if auto_on {
+                                    Color::srgb(0.46, 0.72, 0.42)
+                                } else {
+                                    Color::srgb(0.38, 0.30, 0.22)
+                                }),
+                                MenuAction::ToggleAutoInstall,
+                                AutoInstallBtn,
+                            ))
+                            .observe(on_menu_click)
+                            .with_child((
+                                Text::new(auto_install_text(auto_on)),
+                                scaled_font(12.5, ts),
+                                TextColor(Color::srgb(0.92, 0.90, 0.82)),
+                                AutoInstallLabel,
+                            ));
 
-                        let auto_on = updater.prefs.auto_install;
-                        row.spawn((
-                            Node {
-                                flex_grow: 1.0,
-                                padding: UiRect::axes(px(8.0), px(5.0)),
-                                justify_content: JustifyContent::Center,
-                                border: UiRect::all(px(1.2)),
-                                border_radius: BorderRadius::all(px(6.0)),
-                                ..default()
-                            },
-                            BackgroundColor(if auto_on {
-                                Color::srgb(0.20, 0.29, 0.19)
-                            } else {
-                                Color::srgb(0.18, 0.15, 0.13)
-                            }),
-                            BorderColor::all(if auto_on {
-                                Color::srgb(0.46, 0.72, 0.42)
-                            } else {
-                                Color::srgb(0.38, 0.30, 0.22)
-                            }),
-                            MenuAction::ToggleAutoInstall,
-                            AutoInstallBtn,
-                        ))
-                        .observe(on_menu_click)
-                        .with_child((
-                            Text::new(auto_install_text(auto_on)),
-                            ui_font(12.0),
-                            TextColor(Color::srgb(0.92, 0.90, 0.82)),
-                            AutoInstallLabel,
-                        ));
-
-                        row.spawn((
-                            Node {
-                                display: Display::None,
-                                padding: UiRect::axes(px(10.0), px(5.0)),
-                                justify_content: JustifyContent::Center,
-                                border: UiRect::all(px(1.5)),
-                                border_radius: BorderRadius::all(px(6.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.16, 0.45, 0.28)),
-                            BorderColor::all(Color::srgb(0.42, 0.86, 0.56)),
-                            MenuAction::InstallUpdateNow,
-                            InstallUpdateBtn,
-                        ))
-                        .observe(on_menu_click)
-                        .with_child((
-                            Text::new("Actualizar ahora"),
-                            ui_font(12.0),
-                            TextColor(Color::WHITE),
-                            InstallUpdateLabel,
-                        ));
+                            row.spawn((
+                                Node {
+                                    display: Display::None,
+                                    padding: UiRect::axes(px(10.0), px(6.0)),
+                                    justify_content: JustifyContent::Center,
+                                    border: UiRect::all(px(1.5)),
+                                    border_radius: BorderRadius::all(px(6.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgb(0.16, 0.45, 0.28)),
+                                BorderColor::all(Color::srgb(0.42, 0.86, 0.56)),
+                                MenuAction::InstallUpdateNow,
+                                InstallUpdateBtn,
+                            ))
+                            .observe(on_menu_click)
+                            .with_child((
+                                Text::new("Actualizar ahora"),
+                                scaled_font(12.5, ts),
+                                TextColor(Color::WHITE),
+                                InstallUpdateLabel,
+                            ));
+                        });
                     });
                 });
-
-                // Botón iniciar partida
-                card.spawn((
-                    Node {
-                        margin: UiRect::top(px(2.0)),
-                        padding: UiRect::axes(px(20.0), px(11.0)),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(px(2.0)),
-                        border_radius: BorderRadius::all(px(10.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb(0.62, 0.39, 0.18)),
-                    BorderColor::all(Color::srgb(0.90, 0.72, 0.42)),
-                    MenuAction::StartGame,
-                ))
-                .observe(on_menu_click)
-                .with_child((
-                    Text::new("Comenzar Partida"),
-                    ui_font(19.0),
-                    TextColor(Color::WHITE),
-                ));
             });
         });
+}
+
+fn spawn_step_btn(
+    parent: &mut ChildSpawnerCommands,
+    action: MenuAction,
+    label: &str,
+    ts: f32,
+) {
+    parent
+        .spawn((
+            Node {
+                padding: UiRect::axes(px(8.0), px(3.0)),
+                border: UiRect::all(px(1.0)),
+                border_radius: BorderRadius::all(px(5.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.24, 0.19, 0.14)),
+            BorderColor::all(Color::srgb(0.58, 0.43, 0.27)),
+            action,
+        ))
+        .observe(on_menu_click)
+        .with_child((
+            Text::new(label),
+            scaled_font(12.0, ts),
+            TextColor(Color::srgb(0.95, 0.90, 0.80)),
+        ));
 }
 
 fn on_menu_click(
     click: On<PointerClick>,
     actions: Query<&MenuAction>,
+    mut ui_state: ResMut<MenuUiState>,
     mut config: ResMut<MatchConfig>,
+    mut prefs: ResMut<UserPreferences>,
+    mut sound_settings: ResMut<SoundSettings>,
     mut updater: ResMut<UpdaterState>,
+    mut persistence: ResMut<PersistenceState>,
     mut windows: Query<&mut Window>,
     mut commands: Commands,
     mut next_state: ResMut<NextState<AppState>>,
@@ -845,6 +1407,19 @@ fn on_menu_click(
         return;
     };
     match *action {
+        MenuAction::SelectTab(tab) => {
+            ui_state.active_tab = tab;
+        }
+        MenuAction::QuickStartVsBot => {
+            config.mode_choice = MenuModeChoice::VsBot;
+            commands.insert_resource(GameSession::from_config(&config));
+            next_state.set(AppState::Playing);
+        }
+        MenuAction::QuickStartTwoPlayers => {
+            config.mode_choice = MenuModeChoice::TwoPlayers;
+            commands.insert_resource(GameSession::from_config(&config));
+            next_state.set(AppState::Playing);
+        }
         MenuAction::SelectMode(mode) => config.mode_choice = mode,
         MenuAction::SelectPieceStyle(style) => config.set_piece_style(style),
         MenuAction::PrevBot => config.cycle_bot(-1),
@@ -877,6 +1452,16 @@ fn on_menu_click(
                 };
             }
         }
+        MenuAction::CycleTextScale => {
+            prefs.cycle_text_scale();
+            ui_state.rebuild_requested = true;
+        }
+        MenuAction::CycleVolume => {
+            prefs.cycle_volume(&mut sound_settings);
+        }
+        MenuAction::ToggleReduceMotion => {
+            prefs.toggle_reduce_motion();
+        }
         MenuAction::CheckUpdatesNow => {
             trigger_update_check(&mut commands, &mut updater);
         }
@@ -896,6 +1481,119 @@ fn on_menu_click(
                 trigger_update_install(&mut commands, &mut updater, info);
             }
         }
+        MenuAction::ResumeActiveGame => {
+            if let Some(snap) = persistence.active_game.clone() {
+                match snap.to_session() {
+                    Ok(session) => {
+                        persistence.status_message = None;
+                        commands.insert_resource(session);
+                        next_state.set(AppState::Playing);
+                    }
+                    Err(err) => {
+                        persistence.status_message = Some(format!("No se pudo reanudar: {err}"));
+                        ui_state.rebuild_requested = true;
+                    }
+                }
+            }
+        }
+        MenuAction::ImportClipboard => match read_windows_clipboard_text() {
+            Ok(raw) => match ChessGame::from_pgn_or_fen(&raw, config.rule_profile) {
+                Ok(imported) => {
+                    let mut session = GameSession::from_config(&config);
+                    session.game = imported;
+                    session.board_dirty = true;
+                    session.hud_dirty = true;
+                    persistence.status_message = None;
+                    commands.insert_resource(session);
+                    next_state.set(AppState::Playing);
+                }
+                Err(err) => {
+                    persistence.status_message = Some(format!("Importación rechazada: {err}"));
+                    ui_state.rebuild_requested = true;
+                }
+            },
+            Err(err) => {
+                persistence.status_message = Some(err);
+                ui_state.rebuild_requested = true;
+            }
+        },
+        MenuAction::ImportLatestPgn => {
+            let pgn_dir = latest_pgn_dir();
+            match find_latest_pgn_content(&pgn_dir) {
+                Ok((name, raw)) => match ChessGame::from_pgn_or_fen(&raw, config.rule_profile) {
+                    Ok(imported) => {
+                        let mut session = GameSession::from_config(&config);
+                        session.game = imported;
+                        session.board_dirty = true;
+                        session.hud_dirty = true;
+                        persistence.status_message = Some(format!("Cargado {name}"));
+                        commands.insert_resource(session);
+                        next_state.set(AppState::Playing);
+                    }
+                    Err(err) => {
+                        persistence.status_message =
+                            Some(format!("Archivo '{name}' inválido: {err}"));
+                        ui_state.rebuild_requested = true;
+                    }
+                },
+                Err(err) => {
+                    persistence.status_message = Some(err);
+                    ui_state.rebuild_requested = true;
+                }
+            }
+        }
+        MenuAction::OpenPgnFolder => {
+            let dir = latest_pgn_dir();
+            if let Err(err) = open_folder_in_explorer(&dir) {
+                persistence.status_message = Some(err);
+                ui_state.rebuild_requested = true;
+            }
+        }
+        MenuAction::OpenDataFolder => {
+            let dir = app_data_dir();
+            if let Err(err) = open_folder_in_explorer(&dir) {
+                persistence.status_message = Some(err);
+                ui_state.rebuild_requested = true;
+            }
+        }
+        MenuAction::ToggleHistoryFav(id) => {
+            let _ = toggle_favorite_db(&persistence.db_path, id);
+            reload_persistence_cache(&mut persistence);
+            ui_state.rebuild_requested = true;
+        }
+        MenuAction::LoadHistoryPlay(id) => {
+            if let Some(entry) = persistence.history.iter().find(|e| e.id == id) {
+                match entry.snapshot.to_session() {
+                    Ok(session) => {
+                        commands.insert_resource(session);
+                        next_state.set(AppState::Playing);
+                    }
+                    Err(err) => {
+                        persistence.status_message = Some(format!("Error al cargar: {err}"));
+                        ui_state.rebuild_requested = true;
+                    }
+                }
+            }
+        }
+        MenuAction::LoadHistoryReview(id) => {
+            if let Some(entry) = persistence.history.iter().find(|e| e.id == id) {
+                match entry.snapshot.to_session() {
+                    Ok(session) => {
+                        commands.insert_resource(ReviewSession::from_game_session(&session));
+                        next_state.set(AppState::Review);
+                    }
+                    Err(err) => {
+                        persistence.status_message = Some(format!("Error al revisar: {err}"));
+                        ui_state.rebuild_requested = true;
+                    }
+                }
+            }
+        }
+        MenuAction::DeleteHistory(id) => {
+            let _ = delete_history_entry_db(&persistence.db_path, id);
+            reload_persistence_cache(&mut persistence);
+            ui_state.rebuild_requested = true;
+        }
         MenuAction::StartGame => {
             commands.insert_resource(GameSession::from_config(&config));
             next_state.set(AppState::Playing);
@@ -911,6 +1609,7 @@ fn sync_menu_clock_ui(
             With<TimeControlLabel>,
             Without<RuleProfileLabel>,
             Without<RuleProfileDescLabel>,
+            Without<QuickSummaryLabel>,
         ),
     >,
     mut prof_q: Query<
@@ -919,6 +1618,7 @@ fn sync_menu_clock_ui(
             With<RuleProfileLabel>,
             Without<TimeControlLabel>,
             Without<RuleProfileDescLabel>,
+            Without<QuickSummaryLabel>,
         ),
     >,
     mut desc_q: Query<
@@ -927,6 +1627,16 @@ fn sync_menu_clock_ui(
             With<RuleProfileDescLabel>,
             Without<TimeControlLabel>,
             Without<RuleProfileLabel>,
+            Without<QuickSummaryLabel>,
+        ),
+    >,
+    mut quick_q: Query<
+        &mut Text,
+        (
+            With<QuickSummaryLabel>,
+            Without<TimeControlLabel>,
+            Without<RuleProfileLabel>,
+            Without<RuleProfileDescLabel>,
         ),
     >,
 ) {
@@ -934,13 +1644,44 @@ fn sync_menu_clock_ui(
         return;
     }
     if let Ok(mut txt) = clock_q.single_mut() {
-        txt.0 = format!("Reloj: {}", config.time_control.label());
+        set_text_if_changed(&mut txt, &format!("Reloj: {}", config.time_control.label()));
     }
     if let Ok(mut txt) = prof_q.single_mut() {
-        txt.0 = format!("Reglas: {}", config.rule_profile.label());
+        set_text_if_changed(&mut txt, &format!("Reglas: {}", config.rule_profile.label()));
     }
     if let Ok(mut txt) = desc_q.single_mut() {
-        txt.0 = config.rule_profile.description().to_string();
+        set_text_if_changed(&mut txt, config.rule_profile.description());
+    }
+    if let Ok(mut txt) = quick_q.single_mut() {
+        set_text_if_changed(&mut txt, &quick_summary_text(&config));
+    }
+}
+
+fn sync_menu_prefs_ui(
+    prefs: Res<UserPreferences>,
+    mut scale_q: Query<&mut Text, (With<TextScaleLabel>, Without<VolumeLabel>, Without<ReduceMotionLabel>)>,
+    mut vol_q: Query<&mut Text, (With<VolumeLabel>, Without<TextScaleLabel>, Without<ReduceMotionLabel>)>,
+    mut motion_q: Query<&mut Text, (With<ReduceMotionLabel>, Without<TextScaleLabel>, Without<VolumeLabel>)>,
+) {
+    if !prefs.is_changed() {
+        return;
+    }
+    if let Ok(mut txt) = scale_q.single_mut() {
+        set_text_if_changed(&mut txt, &format!("Texto: {}", prefs.text_scale_label()));
+    }
+    if let Ok(mut txt) = vol_q.single_mut() {
+        set_text_if_changed(&mut txt, &format!("Volumen: {}", prefs.volume_label()));
+    }
+    if let Ok(mut txt) = motion_q.single_mut() {
+        set_text_if_changed(&mut txt, reduce_motion_text(prefs.reduce_motion));
+    }
+}
+
+fn reduce_motion_text(on: bool) -> &'static str {
+    if on {
+        "Animaciones: Reducidas"
+    } else {
+        "Animaciones: Completas"
     }
 }
 
@@ -960,7 +1701,6 @@ fn auto_install_text(on: bool) -> &'static str {
     }
 }
 
-#[allow(clippy::type_complexity)]
 fn sync_menu_update_ui(
     updater: Res<UpdaterState>,
     mut texts: ParamSet<(
@@ -984,13 +1724,13 @@ fn sync_menu_update_ui(
     }
 
     if let Ok(mut txt) = texts.p0().single_mut() {
-        txt.0 = updater.status_line();
+        set_text_if_changed(&mut txt, &updater.status_line());
     }
     if let Ok(mut txt) = texts.p1().single_mut() {
-        txt.0 = auto_check_text(updater.prefs.auto_check_on_startup).to_string();
+        set_text_if_changed(&mut txt, auto_check_text(updater.prefs.auto_check_on_startup));
     }
     if let Ok(mut txt) = texts.p2().single_mut() {
-        txt.0 = auto_install_text(updater.prefs.auto_install).to_string();
+        set_text_if_changed(&mut txt, auto_install_text(updater.prefs.auto_install));
     }
 
     let toggle_colors = |on: bool| -> (BackgroundColor, BorderColor) {
@@ -1032,22 +1772,60 @@ fn sync_menu_update_ui(
     if let Some(tag) = avail_tag
         && let Ok(mut txt) = texts.p3().single_mut()
     {
-        txt.0 = format!("Actualizar a {tag}");
+        set_text_if_changed(&mut txt, &format!("Actualizar a {tag}"));
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn refresh_menu_ui(
+fn refresh_menu_tabs(
+    ui_state: Res<MenuUiState>,
+    mut tab_btns: Query<
+        (&TabButtonTag, &mut BackgroundColor, &mut BorderColor),
+        (Without<ModeButtonTag>, Without<StyleButtonTag>),
+    >,
+    mut tab_panels: Query<
+        (&TabPanelTag, &mut Node),
+        (
+            Without<BotSelectorPanel>,
+            Without<SwapFactionsBtn>,
+            Without<HumanSideButton>,
+        ),
+    >,
+) {
+    if !ui_state.is_changed() {
+        return;
+    }
+    for (tag, mut bg, mut border) in &mut tab_btns {
+        if tag.0 == ui_state.active_tab {
+            *bg = BackgroundColor(Color::srgb(0.42, 0.27, 0.14));
+            *border = BorderColor::all(Color::srgb(0.92, 0.72, 0.36));
+        } else {
+            *bg = BackgroundColor(Color::srgb(0.19, 0.15, 0.12));
+            *border = BorderColor::all(Color::srgb(0.36, 0.28, 0.20));
+        }
+    }
+    for (tag, mut node) in &mut tab_panels {
+        let next = if tag.0 == ui_state.active_tab {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != next {
+            node.display = next;
+        }
+    }
+}
+
+fn refresh_menu_config(
     config: Res<MatchConfig>,
     sprites: Res<PieceSprites>,
     windows: Query<&Window>,
     mut mode_btns: Query<
         (&ModeButtonTag, &mut BackgroundColor, &mut BorderColor),
-        Without<StyleButtonTag>,
+        (Without<StyleButtonTag>, Without<TabButtonTag>),
     >,
     mut style_btns: Query<
         (&StyleButtonTag, &mut BackgroundColor, &mut BorderColor),
-        Without<ModeButtonTag>,
+        (Without<ModeButtonTag>, Without<TabButtonTag>),
     >,
     mut bot_panel_q: Query<
         &mut Node,
@@ -1055,6 +1833,7 @@ fn refresh_menu_ui(
             With<BotSelectorPanel>,
             Without<SwapFactionsBtn>,
             Without<HumanSideButton>,
+            Without<TabPanelTag>,
         ),
     >,
     mut bot_title_q: Query<
@@ -1098,6 +1877,7 @@ fn refresh_menu_ui(
             With<SwapFactionsBtn>,
             Without<HumanSideButton>,
             Without<BotSelectorPanel>,
+            Without<TabPanelTag>,
         ),
     >,
     mut matchup_q: Query<
@@ -1117,6 +1897,7 @@ fn refresh_menu_ui(
             With<HumanSideButton>,
             Without<SwapFactionsBtn>,
             Without<BotSelectorPanel>,
+            Without<TabPanelTag>,
         ),
     >,
     mut human_lbl_q: Query<
@@ -1145,10 +1926,11 @@ fn refresh_menu_ui(
     if let Ok(win) = windows.single()
         && let Ok(mut txt) = fs_lbl_q.single_mut()
     {
-        txt.0 = match win.mode {
-            WindowMode::Windowed => "Pantalla Completa (F11)".to_string(),
-            _ => "Modo Ventana (F11)".to_string(),
+        let next = match win.mode {
+            WindowMode::Windowed => "Pantalla Completa (F11)",
+            _ => "Modo Ventana (F11)",
         };
+        set_text_if_changed(&mut txt, next);
     }
 
     if !config.is_changed() {
@@ -1186,13 +1968,13 @@ fn refresh_menu_ui(
 
     let bot = &BOT_PROFILES[config.bot_index % BOT_PROFILES.len()];
     if let Ok(mut txt) = bot_title_q.single_mut() {
-        txt.0 = bot_title_text(config.bot_index, bot);
+        set_text_if_changed(&mut txt, &bot_title_text(config.bot_index, bot));
     }
     if let Ok(mut txt) = bot_meta_q.single_mut() {
-        txt.0 = bot_meta_text(bot);
+        set_text_if_changed(&mut txt, &bot_meta_text(bot));
     }
     if let Ok(mut txt) = bot_desc_q.single_mut() {
-        txt.0 = bot.summary.to_string();
+        set_text_if_changed(&mut txt, bot.summary);
     }
 
     if let Ok(mut img) = left_king_q.single_mut() {
@@ -1210,7 +1992,7 @@ fn refresh_menu_ui(
     }
 
     if let Ok(mut txt) = matchup_q.single_mut() {
-        txt.0 = matchup_text(&config);
+        set_text_if_changed(&mut txt, &matchup_text(&config));
     }
 
     if let Ok(mut node) = human_btn_q.single_mut() {
@@ -1222,8 +2004,61 @@ fn refresh_menu_ui(
     }
 
     if let Ok(mut txt) = human_lbl_q.single_mut() {
-        txt.0 = human_side_text(&config);
+        set_text_if_changed(&mut txt, &human_side_text(&config));
     }
+}
+
+fn latest_pgn_dir() -> std::path::PathBuf {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        return std::path::PathBuf::from(profile)
+            .join("Documents")
+            .join("AjedrezOriginario")
+            .join("partidas");
+    }
+    app_data_dir().join("partidas")
+}
+
+fn find_latest_pgn_content(dir: &std::path::Path) -> Result<(String, String), String> {
+    let entries = std::fs::read_dir(dir)
+        .map_err(|_| "Aún no existe carpeta con archivos .pgn exportados.".to_string())?;
+    let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pgn"))
+        {
+            let mtime = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            if best.as_ref().is_none_or(|(bt, _)| mtime > *bt) {
+                best = Some((mtime, p));
+            }
+        }
+    }
+    let (_, path) = best.ok_or_else(|| "No hay archivos .pgn en la carpeta.".to_string())?;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("partida.pgn")
+        .to_string();
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| format!("No se pudo leer '{name}': {e}"))?;
+    Ok((name, content))
+}
+
+fn quick_summary_text(cfg: &MatchConfig) -> String {
+    let bot = &BOT_PROFILES[cfg.bot_index % BOT_PROFILES.len()];
+    format!(
+        "Configuración lista: {} vs {}  •  Bot: {} ({})  •  Reloj: {}  •  Reglas: {}",
+        cfg.white_faction.display_name(),
+        cfg.black_faction.display_name(),
+        bot.name,
+        bot.rating.label(),
+        cfg.time_control.label(),
+        cfg.rule_profile.label()
+    )
 }
 
 fn bot_title_text(idx: usize, bot: &chess_core::BotProfile) -> String {
@@ -1260,9 +2095,59 @@ fn human_side_text(cfg: &MatchConfig) -> String {
         ChessColor::White => "Blancas (1° turno)",
         ChessColor::Black => "Negras (2° turno)",
     };
-    format!(
-        "Tu bando: {} — {}  (clic para cambiar)",
-        faction.display_name(),
-        side
-    )
+    format!("Tu bando: {} — {}", faction.display_name(), side)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_tabs_switch_visibility_exclusively() {
+        let mut app = App::new();
+        app.init_resource::<MenuUiState>();
+        app.add_systems(Update, refresh_menu_tabs);
+
+        let tabs = [
+            MenuTab::QuickPlay,
+            MenuTab::Customize,
+            MenuTab::SavedGames,
+            MenuTab::Options,
+        ];
+        let mut panel_entities = Vec::new();
+        for tab in tabs {
+            let e = app
+                .world_mut()
+                .spawn((
+                    TabPanelTag(tab),
+                    Node {
+                        display: if tab == MenuTab::QuickPlay {
+                            Display::Flex
+                        } else {
+                            Display::None
+                        },
+                        ..default()
+                    },
+                ))
+                .id();
+            panel_entities.push((tab, e));
+        }
+
+        for target in tabs {
+            app.world_mut().resource_mut::<MenuUiState>().active_tab = target;
+            app.update();
+            for &(tab, ent) in &panel_entities {
+                let node = app.world().get::<Node>(ent).unwrap();
+                let expected = if tab == target {
+                    Display::Flex
+                } else {
+                    Display::None
+                };
+                assert_eq!(
+                    node.display, expected,
+                    "panel {tab:?} con pestaña activa {target:?}"
+                );
+            }
+        }
+    }
 }

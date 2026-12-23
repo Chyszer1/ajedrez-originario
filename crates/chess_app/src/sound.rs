@@ -19,11 +19,15 @@ impl Plugin for SoundPlugin {
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct SoundSettings {
     pub enabled: bool,
+    pub volume: f32,
 }
 
 impl Default for SoundSettings {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            volume: 0.75,
+        }
     }
 }
 
@@ -98,17 +102,18 @@ fn play_chess_sounds(
     let Some(kind) = queued else {
         return;
     };
-    if !settings.enabled {
+    if !settings.enabled || settings.volume <= 0.01 {
         return;
     }
 
-    let (handle, vol) = match kind {
+    let (handle, base_vol) = match kind {
         ChessSoundEvent::Move => (bank.move_sfx.clone(), 0.55),
         ChessSoundEvent::Capture => (bank.capture_sfx.clone(), 0.65),
         ChessSoundEvent::Castle => (bank.castle_sfx.clone(), 0.60),
         ChessSoundEvent::Check => (bank.check_sfx.clone(), 0.60),
         ChessSoundEvent::GameOver => (bank.gameover_sfx.clone(), 0.62),
     };
+    let vol = (base_vol * settings.volume).clamp(0.0, 1.0);
 
     commands.spawn((
         AudioPlayer::new(handle),

@@ -1,9 +1,12 @@
 use std::f32::consts::PI;
+use std::time::Duration;
 
 use bevy::prelude::*;
+use bevy::winit::{UpdateMode, WinitSettings};
 use chess_core::{Color as ChessColor, File, GameStatus, MoveQuality, Piece, Rank, Role, Square};
 
 use crate::assets::PieceSprites;
+use crate::prefs::UserPreferences;
 use crate::sound::{ChessSoundEvent, sound_for_move};
 use crate::state::{AppState, BoardMetrics, GameSession, ReviewSession};
 use crate::theme::ui_font;
@@ -61,6 +64,9 @@ struct SquareHighlight(Square);
 struct MoveDot(Square);
 
 #[derive(Component)]
+struct CaptureMarker(Square);
+
+#[derive(Component)]
 struct CoordLabel {
     is_file: bool,
     idx: usize,
@@ -72,7 +78,9 @@ impl Plugin for Board2dPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<EvalBarAnim>()
             .add_systems(OnEnter(AppState::Playing), setup_board_playing)
+            .add_systems(OnExit(AppState::Playing), restore_idle_winit_mode)
             .add_systems(OnEnter(AppState::Review), setup_board_review)
+            .add_systems(OnExit(AppState::Review), restore_idle_winit_mode)
             .add_systems(
                 Update,
                 (
@@ -82,6 +90,7 @@ impl Plugin for Board2dPlugin {
                     sync_board_playing,
                     animate_board_pieces,
                     sync_eval_bar_playing,
+                    sync_winit_animation_mode,
                 )
                     .chain()
                     .run_if(in_state(AppState::Playing)),
@@ -93,6 +102,7 @@ impl Plugin for Board2dPlugin {
                     sync_board_review,
                     animate_board_pieces,
                     sync_eval_bar_review,
+                    sync_winit_animation_mode,
                 )
                     .chain()
                     .run_if(in_state(AppState::Review)),
@@ -234,6 +244,16 @@ fn spawn_board_entities(
                 MoveDot(sq),
                 DespawnOnExit(scoped_state),
             ));
+
+            commands.spawn((
+                Text2d::new("×"),
+                ui_font((tile * 0.34).clamp(14.0, 28.0)),
+                TextColor(Color::srgb(1.0, 0.92, 0.85)),
+                Visibility::Hidden,
+                Transform::from_xyz(pos.x + tile * 0.28, pos.y + tile * 0.28, 3.5),
+                CaptureMarker(sq),
+                DespawnOnExit(scoped_state),
+            ));
         }
     }
 
@@ -342,6 +362,16 @@ fn sync_board_flip_playing(
             Without<BaseSquare>,
             Without<SquareHighlight>,
             Without<CoordLabel>,
+            Without<CaptureMarker>,
+        ),
+    >,
+    mut cap_mark_q: Query<
+        (&CaptureMarker, &mut Transform),
+        (
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
         ),
     >,
     mut coord_q: Query<
@@ -378,6 +408,10 @@ fn sync_board_flip_playing(
     for (dot, mut tf) in &mut dot_q {
         let pos = square_world_pos(dot.0, flipped, &metrics);
         tf.translation = Vec3::new(pos.x, pos.y, 3.0);
+    }
+    for (cap, mut tf) in &mut cap_mark_q {
+        let pos = square_world_pos(cap.0, flipped, &metrics);
+        tf.translation = Vec3::new(pos.x + tile * 0.28, pos.y + tile * 0.28, 3.5);
     }
     for (coord, mut txt, mut tf) in &mut coord_q {
         if coord.is_file {
@@ -788,15 +822,17 @@ fn sync_board_playing(
     mut session: ResMut<GameSession>,
     metrics: Res<BoardMetrics>,
     sprites: Res<PieceSprites>,
+    prefs: Res<UserPreferences>,
     piece_q: Query<Entity, With<BoardPieceEntity>>,
     mut highlight_q: Query<(&SquareHighlight, &mut Sprite), Without<MoveDot>>,
     mut dot_q: Query<(&MoveDot, &mut Sprite), Without<SquareHighlight>>,
+    mut cap_mark_q: Query<(&CaptureMarker, &mut Visibility)>,
 ) {
     if !session.board_dirty {
         return;
     }
     session.board_dirty = false;
-    let should_animate = session.animate_last_move;
+    let should_animate = session.animate_last_move && !prefs.reduce_motion;
     session.animate_last_move = false;
 
     let flipped = session.board_flipped();
@@ -889,14 +925,28 @@ fn sync_board_playing(
         let sq = dot.0;
         if session.legal_targets.contains(&sq) {
             if session.game.piece_at(sq).is_some() {
-                sprite.color = Color::srgba(0.88, 0.28, 0.22, 0.84);
-                sprite.custom_size = Some(Vec2::splat(tile * 0.34));
+                sprite.color = Color::srgba(0.88, 0.28, 0.22, 0.40);
+                sprite.custom_size = Some(Vec2::splat(tile * 0.88));
             } else {
-                sprite.color = Color::srgba(0.18, 0.75, 0.45, 0.80);
-                sprite.custom_size = Some(Vec2::splat(tile * 0.25));
+                sprite.color = Color::srgba(0.18, 0.75, 0.45, 0.82);
+                sprite.custom_size = Some(Vec2::splat(tile * 0.26));
             }
         } else {
             sprite.color = Color::NONE;
+        }
+    }
+
+    for (cap, mut vis) in &mut cap_mark_q {
+        let sq = cap.0;
+        let is_capture_target =
+            session.legal_targets.contains(&sq) && session.game.piece_at(sq).is_some();
+        let next_vis = if is_capture_target {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != next_vis {
+            *vis = next_vis;
         }
     }
 }
@@ -906,6 +956,7 @@ fn sync_board_review(
     mut review: ResMut<ReviewSession>,
     metrics: Res<BoardMetrics>,
     sprites: Res<PieceSprites>,
+    prefs: Res<UserPreferences>,
     piece_q: Query<Entity, With<BoardPieceEntity>>,
     mut highlight_q: Query<(&SquareHighlight, &mut Sprite), Without<MoveDot>>,
     mut dot_q: Query<(&MoveDot, &mut Sprite), Without<SquareHighlight>>,
@@ -914,7 +965,7 @@ fn sync_board_review(
         return;
     }
     review.board_dirty = false;
-    let should_animate = review.animate_ply;
+    let should_animate = review.animate_ply && !prefs.reduce_motion;
     review.animate_ply = false;
 
     let tile = metrics.tile_size;
@@ -1050,6 +1101,7 @@ fn sync_eval_bar_playing(
     time: Res<Time>,
     metrics: Res<BoardMetrics>,
     session: Res<GameSession>,
+    prefs: Res<UserPreferences>,
     mut anim: ResMut<EvalBarAnim>,
     frame_q: Query<
         (&mut Sprite, &mut Transform, &mut Visibility),
@@ -1095,6 +1147,7 @@ fn sync_eval_bar_playing(
         session.live_eval_cp,
         session.board_flipped(),
         visible,
+        prefs.reduce_motion,
         &mut anim,
         frame_q,
         bg_q,
@@ -1107,6 +1160,7 @@ fn sync_eval_bar_review(
     time: Res<Time>,
     metrics: Res<BoardMetrics>,
     review: Res<ReviewSession>,
+    prefs: Res<UserPreferences>,
     mut anim: ResMut<EvalBarAnim>,
     frame_q: Query<
         (&mut Sprite, &mut Transform, &mut Visibility),
@@ -1161,6 +1215,7 @@ fn sync_eval_bar_review(
         white_cp,
         review.flipped,
         true,
+        prefs.reduce_motion,
         &mut anim,
         frame_q,
         bg_q,
@@ -1176,6 +1231,7 @@ fn update_eval_bar_visuals(
     white_cp: i32,
     flipped: bool,
     visible: bool,
+    reduce_motion: bool,
     anim: &mut EvalBarAnim,
     mut frame_q: Query<
         (&mut Sprite, &mut Transform, &mut Visibility),
@@ -1228,25 +1284,35 @@ fn update_eval_bar_visuals(
         (1.0 / (1.0 + (-0.0036 * (white_cp as f32)).exp())).clamp(0.04, 0.96)
     };
 
-    let lerp_t = (dt * 7.5).min(1.0);
-    anim.current_white_pct += (target_pct - anim.current_white_pct) * lerp_t;
+    if reduce_motion {
+        anim.current_white_pct = target_pct;
+    } else {
+        let lerp_t = (dt * 7.5).min(1.0);
+        anim.current_white_pct += (target_pct - anim.current_white_pct) * lerp_t;
+    }
 
     let board_px = metrics.tile_size * 8.0;
     let bar_x = metrics.board_center.x - board_px * 0.5 - 46.0;
     let bar_y = metrics.board_center.y;
 
     if let Ok((mut sp, mut tf, mut v)) = frame_q.single_mut() {
-        *v = vis;
+        if *v != vis {
+            *v = vis;
+        }
         sp.custom_size = Some(Vec2::new(20.0, board_px + 6.0));
         tf.translation = Vec3::new(bar_x, bar_y, 0.5);
     }
     if let Ok((mut sp, mut tf, mut v)) = bg_q.single_mut() {
-        *v = vis;
+        if *v != vis {
+            *v = vis;
+        }
         sp.custom_size = Some(Vec2::new(14.0, board_px));
         tf.translation = Vec3::new(bar_x, bar_y, 0.8);
     }
     if let Ok((mut sp, mut tf, mut v)) = fill_q.single_mut() {
-        *v = vis;
+        if *v != vis {
+            *v = vis;
+        }
         let fill_h = (board_px * anim.current_white_pct).max(0.0);
         sp.custom_size = Some(Vec2::new(14.0, fill_h));
         let fill_y = if flipped {
@@ -1257,21 +1323,49 @@ fn update_eval_bar_visuals(
         tf.translation = Vec3::new(bar_x, fill_y, 1.2);
     }
     if let Ok((mut txt, mut col, mut tf, mut v)) = score_q.single_mut() {
-        *v = vis;
+        if *v != vis {
+            *v = vis;
+        }
         tf.translation = Vec3::new(bar_x, bar_y + board_px * 0.5 + 15.0, 1.5);
-        if white_cp.abs() >= 90_000 {
-            txt.0 = "M!".to_string();
-            *col = TextColor(Color::srgb(0.98, 0.84, 0.36));
+        let (next_txt, next_col) = if white_cp.abs() >= 90_000 {
+            ("M!".to_string(), Color::srgb(0.98, 0.84, 0.36))
         } else if white_cp.abs() < 15 {
-            txt.0 = "0.0".to_string();
-            *col = TextColor(Color::srgb(0.88, 0.82, 0.72));
+            ("0.0".to_string(), Color::srgb(0.88, 0.82, 0.72))
         } else {
-            txt.0 = format!("{:+.1}", (white_cp as f32) / 100.0);
-            *col = if white_cp > 0 {
-                TextColor(Color::srgb(0.76, 0.94, 0.68))
+            let c = if white_cp > 0 {
+                Color::srgb(0.76, 0.94, 0.68)
             } else {
-                TextColor(Color::srgb(0.95, 0.62, 0.52))
+                Color::srgb(0.95, 0.62, 0.52)
             };
+            (format!("{:+.1}", (white_cp as f32) / 100.0), c)
+        };
+        if txt.0 != next_txt {
+            txt.0 = next_txt;
+        }
+        if col.0 != next_col {
+            col.0 = next_col;
         }
     }
+}
+
+fn sync_winit_animation_mode(
+    slides: Query<(), With<PieceSlideAnim>>,
+    state: Res<State<AppState>>,
+    mut winit_settings: ResMut<WinitSettings>,
+) {
+    let animating = !slides.is_empty();
+    let desired = if animating {
+        UpdateMode::Continuous
+    } else if *state.get() == AppState::Playing {
+        UpdateMode::reactive(Duration::from_millis(90))
+    } else {
+        UpdateMode::reactive(Duration::from_millis(120))
+    };
+    if winit_settings.focused_mode != desired {
+        winit_settings.focused_mode = desired;
+    }
+}
+
+fn restore_idle_winit_mode(mut winit_settings: ResMut<WinitSettings>) {
+    winit_settings.focused_mode = UpdateMode::reactive(Duration::from_millis(120));
 }

@@ -4,7 +4,9 @@ use bevy::prelude::*;
 use bevy::tasks::futures_lite::future::{block_on, poll_once};
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy::window::{MonitorSelection, WindowMode};
-use chess_core::{Color as ChessColor, GameReviewReport, MoveQuality, analyze_game_history};
+use chess_core::{
+    Color as ChessColor, GameReviewReport, MoveQuality, analyze_game_history_from_fen,
+};
 
 use crate::local_ai::{
     AnalyzerKind, LocalAiRegistry, detect_local_ai_snapshot, explain_move_with_local_ai,
@@ -194,8 +196,10 @@ fn spawn_game_analysis_task(
     review.ui_dirty = true;
     review.board_dirty = true;
 
+    let initial_fen = review.initial_fen.clone();
     let history = review.history.clone();
-    let task = AsyncComputeTaskPool::get().spawn(async move { analyze_game_history(&history) });
+    let task = AsyncComputeTaskPool::get()
+        .spawn(async move { analyze_game_history_from_fen(&initial_fen, &history) });
     commands.insert_resource(PendingGameAnalysis(task));
 }
 

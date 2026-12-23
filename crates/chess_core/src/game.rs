@@ -2,6 +2,7 @@ use shakmaty::{
     Chess, Color, File, KnownOutcome, Move, Outcome, Piece, Position, Role, Square,
     fen::Fen,
     san::{San, SanPlus, Suffix},
+    uci::UciMove,
 };
 use std::collections::HashMap;
 
@@ -204,6 +205,7 @@ struct PositionSnapshot {
 
 #[derive(Debug, Clone)]
 pub struct ChessGame {
+    initial_fen: String,
     position: Chess,
     history: Vec<MoveRecord>,
     snapshots: Vec<PositionSnapshot>,
@@ -232,10 +234,13 @@ impl ChessGame {
     }
 
     pub fn from_position_with_profile(position: Chess, rule_profile: GameRuleProfile) -> Self {
+        let initial_fen =
+            Fen::from_position(&position, shakmaty::EnPassantMode::Legal).to_string();
         let key = repetition_key(&position);
         let mut repetition_counts = HashMap::new();
         repetition_counts.insert(key.clone(), 1);
         Self {
+            initial_fen,
             snapshots: vec![PositionSnapshot {
                 position: position.clone(),
                 repetition_key: key,
@@ -246,6 +251,118 @@ impl ChessGame {
             forced_outcome: None,
             rule_profile,
         }
+    }
+
+    pub fn initial_fen(&self) -> &str {
+        &self.initial_fen
+    }
+
+    pub fn from_initial_fen_and_uci(
+        initial_fen: &str,
+        moves_uci: &[String],
+        rule_profile: GameRuleProfile,
+    ) -> Result<Self, String> {
+        let fen: Fen = initial_fen
+            .trim()
+            .parse()
+            .map_err(|_| "FEN inicial inválido".to_string())?;
+        let pos: Chess = fen
+            .into_position(shakmaty::CastlingMode::Standard)
+            .map_err(|e| format!("Posición FEN inválida: {e}"))?;
+        let mut game = Self::from_position_with_profile(pos, rule_profile);
+        for uci_str in moves_uci {
+            let uci: UciMove = uci_str
+                .parse()
+                .map_err(|_| format!("Movimiento UCI inválido: {uci_str}"))?;
+            let mv = uci
+                .to_move(game.position())
+                .map_err(|e| format!("Movimiento ilegal '{uci_str}': {e}"))?;
+            game.apply_legal_move(mv)
+                .map_err(|e| format!("Error al aplicar '{uci_str}': {e}"))?;
+        }
+        Ok(game)
+    }
+
+    /// Valida e importa un texto PGN o FEN estricto antes de reemplazar cualquier partida activa.
+    pub fn from_pgn_or_fen(raw: &str, rule_profile: GameRuleProfile) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("El texto PGN o FEN está vacío.".to_string());
+        }
+
+        // Intentar primero como FEN directo si no contiene etiquetas ni saltos de línea con jugadas
+        if !trimmed.contains('[')
+            && !trimmed.contains('\n')
+            && let Ok(fen) = trimmed.parse::<Fen>()
+        {
+            let pos: Chess = fen
+                .into_position(shakmaty::CastlingMode::Standard)
+                .map_err(|e| format!("FEN ilegal: {e}"))?;
+            return Ok(Self::from_position_with_profile(pos, rule_profile));
+        }
+
+        let mut start_fen: Option<String> = None;
+        let mut body_lines = Vec::new();
+        for line in trimmed.lines() {
+            let l = line.trim();
+            if l.starts_with('[') && l.ends_with(']') {
+                if let Some(rest) = l.strip_prefix("[FEN \"") {
+                    start_fen = Some(rest.trim_end_matches("\"]").to_string());
+                }
+            } else if !l.starts_with(';') && !l.is_empty() {
+                body_lines.push(l);
+            }
+        }
+
+        let body = body_lines.join(" ");
+        let clean_body = strip_pgn_braces_and_nags(&body);
+
+        let initial_pos = if let Some(ref fen_str) = start_fen {
+            let fen: Fen = fen_str
+                .parse()
+                .map_err(|_| "Etiqueta [FEN] inválida en PGN.".to_string())?;
+            fen.into_position(shakmaty::CastlingMode::Standard)
+                .map_err(|e| format!("Posición [FEN] ilegal: {e}"))?
+        } else {
+            Chess::default()
+        };
+
+        let mut game = Self::from_position_with_profile(initial_pos, rule_profile);
+        let mut played_any = start_fen.is_some();
+
+        for tok in clean_body.split_whitespace() {
+            if matches!(tok, "1-0" | "0-1" | "1/2-1/2" | "*") {
+                break;
+            }
+            // Saltar números de jugada como "1.", "12.", "1..."
+            let stripped_num = tok.trim_end_matches('.');
+            if !stripped_num.is_empty() && stripped_num.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if tok.ends_with('.') {
+                continue;
+            }
+            // Limpiar prefijo numérico pegado (ej. "1.e4")
+            let san_tok = tok.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+            if san_tok.is_empty() {
+                continue;
+            }
+            let sp: SanPlus = san_tok
+                .parse()
+                .map_err(|_| format!("Notación SAN inválida: '{tok}'"))?;
+            let mv = sp
+                .san
+                .to_move(game.position())
+                .map_err(|e| format!("Jugada ilegal '{san_tok}': {e}"))?;
+            game.apply_legal_move(mv)
+                .map_err(|e| format!("No se pudo aplicar '{san_tok}': {e}"))?;
+            played_any = true;
+        }
+
+        if !played_any {
+            return Err("No se encontraron jugadas válidas ni un FEN reconocido.".to_string());
+        }
+        Ok(game)
     }
 
     pub fn rule_profile(&self) -> GameRuleProfile {
@@ -625,6 +742,42 @@ impl ChessGame {
         out
     }
 
+    /// Si la partida inició desde un FEN distinto del estándar, añade la cabecera `[FEN "..."]` y `[SetUp "1"]`.
+    pub fn to_pgn_full(
+        &self,
+        white_name: &str,
+        black_name: &str,
+        event: &str,
+        date_pgn: Option<&str>,
+        round_pgn: Option<&str>,
+        time_control: Option<TimeControlPreset>,
+    ) -> String {
+        let std_fen = Fen::from_position(&Chess::default(), shakmaty::EnPassantMode::Legal).to_string();
+        if self.initial_fen == std_fen {
+            return self.to_pgn_with_options(
+                white_name,
+                black_name,
+                event,
+                date_pgn,
+                round_pgn,
+                time_control,
+            );
+        }
+        let mut pgn = self.to_pgn_with_options(
+            white_name,
+            black_name,
+            event,
+            date_pgn,
+            round_pgn,
+            time_control,
+        );
+        let insert_tags = format!("[SetUp \"1\"]\n[FEN \"{}\"]\n", self.initial_fen);
+        if let Some(idx) = pgn.find("\n\n") {
+            pgn.insert_str(idx + 1, &insert_tags);
+        }
+        pgn
+    }
+
     /// Piezas capturadas por cada bando: `(capturadas_por_blancas, capturadas_por_negras)`
     pub fn captured_pieces(&self) -> (Vec<Piece>, Vec<Piece>) {
         let mut by_white = Vec::new();
@@ -656,6 +809,23 @@ impl ChessGame {
             _ => None,
         }
     }
+}
+
+fn strip_pgn_braces_and_nags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut brace_depth = 0usize;
+    let mut paren_depth = 0usize;
+    for ch in input.chars() {
+        match ch {
+            '{' => brace_depth += 1,
+            '}' => brace_depth = brace_depth.saturating_sub(1),
+            '(' if brace_depth == 0 => paren_depth += 1,
+            ')' if brace_depth == 0 => paren_depth = paren_depth.saturating_sub(1),
+            _ if brace_depth == 0 && paren_depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Evalúa si `opponent` puede dar jaque mate mediante alguna serie de jugadas legales (FIDE Art. 6.9).

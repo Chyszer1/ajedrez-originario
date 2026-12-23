@@ -420,6 +420,7 @@ impl GameSession {
 /// Estado de la revisión post-partida al finalizar el juego.
 #[derive(Resource, Debug)]
 pub struct ReviewSession {
+    pub initial_fen: String,
     pub history: Vec<MoveRecord>,
     /// Piezas en el tablero después de cada jugada (índice 0 = tras jugada 1).
     pub boards_after: Vec<Vec<(Square, Piece)>>,
@@ -437,7 +438,13 @@ pub struct ReviewSession {
 
 impl ReviewSession {
     pub fn from_game_session(session: &GameSession) -> Self {
-        let mut replay = ChessGame::new();
+        let initial_fen = session.game.initial_fen().to_string();
+        let mut replay = ChessGame::from_initial_fen_and_uci(
+            &initial_fen,
+            &[],
+            session.game.rule_profile(),
+        )
+        .unwrap_or_default();
         let mut boards_after = Vec::with_capacity(session.game.history().len());
         let history = session.game.history().to_vec();
         for rec in &history {
@@ -446,6 +453,7 @@ impl ReviewSession {
         }
         let current_ply = history.len().saturating_sub(1);
         Self {
+            initial_fen,
             history,
             boards_after,
             white_faction: session.white_faction,

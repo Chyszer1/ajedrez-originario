@@ -4,8 +4,9 @@
 use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode, WindowResolution};
-use bevy::winit::WINIT_WINDOWS;
+use bevy::winit::{UpdateMode, WINIT_WINDOWS, WinitSettings};
 use std::path::PathBuf;
+use std::time::Duration;
 
 mod ai_runner;
 mod assets;
@@ -13,6 +14,8 @@ mod board_2d;
 mod hud;
 mod local_ai;
 mod menu;
+mod persistence;
+mod prefs;
 mod review;
 mod sound;
 mod state;
@@ -27,6 +30,8 @@ use board_2d::Board2dPlugin;
 use hud::HudPlugin;
 use local_ai::{LocalAiRegistry, detect_local_ai_snapshot};
 use menu::MenuPlugin;
+use persistence::PersistencePlugin;
+use prefs::PrefsPlugin;
 use review::{PendingStartupAiProbe, ReviewPlugin};
 use sound::SoundPlugin;
 use state::{AppState, BoardMetrics, MatchConfig};
@@ -93,6 +98,10 @@ fn toggle_fullscreen_hotkey(
 fn main() {
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.09, 0.075, 0.068)))
+        .insert_resource(WinitSettings {
+            focused_mode: UpdateMode::reactive(Duration::from_millis(120)),
+            unfocused_mode: UpdateMode::reactive_low_power(Duration::from_millis(450)),
+        })
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -126,6 +135,8 @@ fn main() {
             HudPlugin,
             ReviewPlugin,
             UpdaterPlugin,
+            PersistencePlugin,
+            PrefsPlugin,
             SoundPlugin,
             AiRunnerPlugin,
         ))

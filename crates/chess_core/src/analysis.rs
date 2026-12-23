@@ -101,7 +101,20 @@ pub struct GameReviewReport {
 
 /// Analiza toda la partida jugada por jugada usando el motor interno en Rust.
 pub fn analyze_game_history(history: &[MoveRecord]) -> GameReviewReport {
-    let mut pos = Chess::default();
+    analyze_game_history_from_fen(
+        &shakmaty::fen::Fen::from_position(&Chess::default(), shakmaty::EnPassantMode::Legal)
+            .to_string(),
+        history,
+    )
+}
+
+/// Analiza una partida que comenzó desde cualquier posición inicial FEN válida.
+pub fn analyze_game_history_from_fen(initial_fen: &str, history: &[MoveRecord]) -> GameReviewReport {
+    let mut pos = initial_fen
+        .parse::<shakmaty::fen::Fen>()
+        .ok()
+        .and_then(|f| f.into_position(shakmaty::CastlingMode::Standard).ok())
+        .unwrap_or_default();
     let mut analyses = Vec::with_capacity(history.len());
     let mut white_counts = QualityCounts::default();
     let mut black_counts = QualityCounts::default();

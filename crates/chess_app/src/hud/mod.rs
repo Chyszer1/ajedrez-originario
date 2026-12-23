@@ -1,16 +1,18 @@
-use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, WindowMode};
-use chess_core::{Color as ChessColor, GameMode, GameStatus, Role, TimeControlPreset, bot_profile};
+use chess_core::{Color as ChessColor, GameMode, GameStatus, Role, bot_profile};
 
 use crate::assets::PieceSprites;
+use crate::prefs::UserPreferences;
 use crate::sound::{ChessSoundEvent, SoundSettings, sound_for_move};
 use crate::state::{AppState, BoardMetrics, GameSession, PieceSetStyle, ReviewSession};
-use crate::theme::ui_font;
+use crate::theme::{scaled_font, set_text_if_changed, ui_font};
+
+mod clocks;
+mod export;
+
+use clocks::{format_clock, sync_hud_clocks_and_advantage, tick_chess_clocks};
+use export::{current_utc_pgn_date, export_pgn_file_and_clipboard};
 
 #[derive(Component, Clone, Copy)]
 enum HudAction {
@@ -61,6 +63,29 @@ struct ClaimDrawBtn;
 
 #[derive(Component)]
 struct ClaimDrawLabel;
+
+#[derive(Component)]
+struct RestartBtn;
+
+#[derive(Component)]
+struct RestartBtnLabel;
+
+#[derive(Component)]
+struct ResignBtn;
+
+#[derive(Component)]
+struct ResignBtnLabel;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfirmActionKind {
+    Restart,
+    Resign,
+}
+
+#[derive(Resource, Default, Debug)]
+struct PendingConfirmAction {
+    active: Option<(ConfirmActionKind, f32)>,
+}
 
 #[derive(Component)]
 struct TurnBannerText;
@@ -117,7 +142,8 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(AppState::Playing), setup_hud)
+        app.init_resource::<PendingConfirmAction>()
+            .add_systems(OnEnter(AppState::Playing), setup_hud)
             .add_systems(
                 Update,
                 (
@@ -135,7 +161,11 @@ impl Plugin for HudPlugin {
     }
 }
 
-fn handle_hud_hotkeys(keys: Res<ButtonInput<KeyCode>>, mut session: ResMut<GameSession>) {
+fn handle_hud_hotkeys(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut session: ResMut<GameSession>,
+    mut confirm: ResMut<PendingConfirmAction>,
+) {
     if keys.just_pressed(KeyCode::Tab) {
         session.sidebar_collapsed = !session.sidebar_collapsed;
         session.hud_dirty = true;
@@ -145,47 +175,16 @@ fn handle_hud_hotkeys(keys: Res<ButtonInput<KeyCode>>, mut session: ResMut<GameS
         session.board_dirty = true;
         session.hud_dirty = true;
     }
-}
-
-fn tick_chess_clocks(
-    time: Res<Time>,
-    mut session: ResMut<GameSession>,
-    mut sound_writer: MessageWriter<ChessSoundEvent>,
-) {
-    let dt = time.delta_secs();
-    if let Some((_, ref mut rem)) = session.pgn_feedback {
-        *rem -= dt;
-        if *rem <= 0.0 {
-            session.pgn_feedback = None;
+    if keys.just_pressed(KeyCode::Escape) {
+        if confirm.active.take().is_some() {
+            return;
         }
-    }
-
-    let profile = session.game.rule_profile();
-    let clock_active = session.time_control != TimeControlPreset::Unlimited
-        && !session.game.status().is_over()
-        && (profile.clock_starts_immediately() || !session.game.history().is_empty())
-        && (profile.clock_runs_during_promotion() || session.pending_promotion.is_none());
-
-    if !clock_active {
-        return;
-    }
-
-    let turn = session.game.turn();
-    let expired = match turn {
-        ChessColor::White => {
-            session.white_time_secs = (session.white_time_secs - dt).max(0.0);
-            session.white_time_secs <= 0.0
+        if session.selected.is_some() {
+            session.selected = None;
+            session.legal_targets.clear();
+            session.board_dirty = true;
+            session.hud_dirty = true;
         }
-        ChessColor::Black => {
-            session.black_time_secs = (session.black_time_secs - dt).max(0.0);
-            session.black_time_secs <= 0.0
-        }
-    };
-
-    if expired {
-        session.game.flag_timeout(turn);
-        sound_writer.write(ChessSoundEvent::GameOver);
-        session.mark_forced_end();
     }
 }
 
@@ -194,7 +193,9 @@ fn setup_hud(
     session: Res<GameSession>,
     metrics: Res<BoardMetrics>,
     sprites: Res<PieceSprites>,
+    prefs: Res<UserPreferences>,
 ) {
+    let ts = prefs.text_scale;
     let mode_label = match session.mode {
         GameMode::LocalTwoPlayer => "Modo: 2 Jugadores (Local)".to_string(),
         GameMode::VsAi { bot_id, .. } => {
@@ -258,12 +259,12 @@ fn setup_hud(
                     .with_children(|col| {
                         col.spawn((
                             Text::new("AJEDREZ ORIGINARIO"),
-                            ui_font(19.5),
+                            scaled_font(19.5, ts),
                             TextColor(Color::srgb(0.95, 0.85, 0.65)),
                         ));
                         col.spawn((
                             Text::new(mode_label),
-                            ui_font(13.0),
+                            scaled_font(13.0, ts),
                             TextColor(Color::srgb(0.75, 0.68, 0.58)),
                         ));
                     });
@@ -694,12 +695,19 @@ fn setup_hud(
                         ));
                         if matches!(action, HudAction::Undo) {
                             cmd.insert(UndoBtn);
+                        } else if matches!(action, HudAction::Resign) {
+                            cmd.insert(ResignBtn);
                         }
-                        cmd.observe(on_hud_click).with_child((
-                            Text::new(label),
-                            ui_font(12.5),
-                            TextColor(Color::srgb(0.96, 0.90, 0.80)),
-                        ));
+                        cmd.observe(on_hud_click).with_children(|b| {
+                            let mut tc = b.spawn((
+                                Text::new(label),
+                                ui_font(12.5),
+                                TextColor(Color::srgb(0.96, 0.90, 0.80)),
+                            ));
+                            if matches!(action, HudAction::Resign) {
+                                tc.insert(ResignBtnLabel);
+                            }
+                        });
                     }
                     row.spawn((
                         Node {
@@ -738,7 +746,7 @@ fn setup_hud(
                         (HudAction::BackToMenu, "Menú"),
                     ];
                     for (action, label) in buttons {
-                        row.spawn((
+                        let mut cmd = row.spawn((
                             Node {
                                 flex_grow: 1.0,
                                 padding: UiRect::axes(px(6.0), px(7.0)),
@@ -750,13 +758,20 @@ fn setup_hud(
                             BackgroundColor(Color::srgb(0.24, 0.18, 0.14)),
                             BorderColor::all(Color::srgb(0.58, 0.43, 0.26)),
                             action,
-                        ))
-                        .observe(on_hud_click)
-                        .with_child((
-                            Text::new(label),
-                            ui_font(12.5),
-                            TextColor(Color::srgb(0.96, 0.90, 0.80)),
                         ));
+                        if matches!(action, HudAction::Restart) {
+                            cmd.insert(RestartBtn);
+                        }
+                        cmd.observe(on_hud_click).with_children(|b| {
+                            let mut tc = b.spawn((
+                                Text::new(label),
+                                ui_font(12.5),
+                                TextColor(Color::srgb(0.96, 0.90, 0.80)),
+                            ));
+                            if matches!(action, HudAction::Restart) {
+                                tc.insert(RestartBtnLabel);
+                            }
+                        });
                     }
 
                     row.spawn((
@@ -929,6 +944,7 @@ fn on_hud_click(
     actions: Query<&HudAction>,
     mut commands: Commands,
     mut session: ResMut<GameSession>,
+    mut confirm: ResMut<PendingConfirmAction>,
     mut sound_settings: ResMut<SoundSettings>,
     mut sound_writer: MessageWriter<ChessSoundEvent>,
     mut windows: Query<&mut Window>,
@@ -939,25 +955,39 @@ fn on_hud_click(
     };
     match *action {
         HudAction::Undo => {
+            confirm.active = None;
             let _ = session.undo_last_human_turn();
         }
         HudAction::Restart => {
-            session.reset();
+            if (session.game.history().is_empty() && !session.game.status().is_over())
+                || matches!(confirm.active, Some((ConfirmActionKind::Restart, _)))
+            {
+                confirm.active = None;
+                session.reset();
+            } else {
+                confirm.active = Some((ConfirmActionKind::Restart, 3.5));
+            }
         }
         HudAction::FlipBoard => {
+            confirm.active = None;
             session.manual_flip = !session.manual_flip;
             session.board_dirty = true;
             session.hud_dirty = true;
         }
         HudAction::Resign => {
             if !session.game.status().is_over() {
-                let loser = match session.mode {
-                    GameMode::LocalTwoPlayer => session.game.turn(),
-                    GameMode::VsAi { human_color, .. } => human_color,
-                };
-                session.game.resign(loser);
-                sound_writer.write(ChessSoundEvent::GameOver);
-                session.mark_forced_end();
+                if matches!(confirm.active, Some((ConfirmActionKind::Resign, _))) {
+                    confirm.active = None;
+                    let loser = match session.mode {
+                        GameMode::LocalTwoPlayer => session.game.turn(),
+                        GameMode::VsAi { human_color, .. } => human_color,
+                    };
+                    session.game.resign(loser);
+                    sound_writer.write(ChessSoundEvent::GameOver);
+                    session.mark_forced_end();
+                } else {
+                    confirm.active = Some((ConfirmActionKind::Resign, 3.5));
+                }
             }
         }
         HudAction::ClaimDraw => {
@@ -974,7 +1004,7 @@ fn on_hud_click(
                 GameMode::VsAi { bot_id, .. } => format!("Vs {}", bot_profile(bot_id).name),
             };
             let date_str = current_utc_pgn_date();
-            let pgn = session.game.to_pgn_with_options(
+            let pgn = session.game.to_pgn_full(
                 white_name,
                 black_name,
                 &event,
@@ -1039,260 +1069,17 @@ fn on_hud_click(
     }
 }
 
-fn format_clock(preset: TimeControlPreset, secs: f32) -> String {
-    if preset == TimeControlPreset::Unlimited {
-        return "∞".to_string();
-    }
-    let clamped = secs.max(0.0);
-    if clamped < 20.0 && clamped > 0.0 {
-        return format!("0:{clamped:04.1}");
-    }
-    let total = clamped.ceil() as u32;
-    let mins = total / 60;
-    let rem_s = total % 60;
-    format!("{mins:02}:{rem_s:02}")
-}
-
-fn current_utc_pgn_date() -> Option<String> {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
-    let days = secs.div_euclid(86_400);
-    // Algoritmo civil_from_days (Howard Hinnant)
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
-    Some(format!("{year:04}.{m:02}.{d:02}"))
-}
-
-fn create_unique_pgn_file(
-    dir: &Path,
-    base_stem: &str,
-    pgn: &str,
-) -> Result<PathBuf, std::io::Error> {
-    fs::create_dir_all(dir)?;
-    for idx in 0u32..10_000 {
-        let filename = if idx == 0 {
-            format!("{base_stem}.pgn")
-        } else {
-            format!("{base_stem}_{idx}.pgn")
-        };
-        let candidate = dir.join(filename);
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(mut file) => {
-                file.write_all(pgn.as_bytes())?;
-                file.flush()?;
-                return Ok(candidate);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "Demasiadas colisiones al exportar PGN",
-    ))
-}
-
-fn export_pgn_file_and_clipboard(pgn: &str) -> String {
-    let copied = copy_text_to_windows_clipboard(pgn);
-    let saved_dir = pgn_export_dir();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let base_stem = format!("ajedrez_originario_{stamp}");
-    let saved_path = create_unique_pgn_file(&saved_dir, &base_stem, pgn);
-
-    match (copied, saved_path) {
-        (true, Ok(path)) => {
-            let name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("partida.pgn");
-            format!("Portapapeles + {name}")
-        }
-        (true, Err(_)) => "Solo portapapeles (no se guardó archivo)".to_string(),
-        (false, Ok(path)) => {
-            let name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("partida.pgn");
-            format!("Archivo: {name}")
-        }
-        (false, Err(_)) => "Error al exportar PGN".to_string(),
-    }
-}
-
-fn pgn_export_dir() -> PathBuf {
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        let docs = PathBuf::from(profile)
-            .join("Documents")
-            .join("AjedrezOriginario")
-            .join("partidas");
-        return docs;
-    }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata)
-            .join("AjedrezOriginario")
-            .join("partidas");
-    }
-    PathBuf::from("partidas")
-}
-
-#[cfg(target_os = "windows")]
-fn copy_text_to_windows_clipboard(text: &str) -> bool {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Ok(mut child) = Command::new("clip.exe")
-        .stdin(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-    else {
-        return false;
-    };
-    if let Some(mut stdin) = child.stdin.take()
-        && stdin.write_all(text.as_bytes()).is_err()
-    {
-        return false;
-    }
-    child.wait().is_ok_and(|s| s.success())
-}
-
-#[cfg(not(target_os = "windows"))]
-fn copy_text_to_windows_clipboard(_text: &str) -> bool {
-    false
-}
-
-fn sync_hud_clocks_and_advantage(
-    session: Res<GameSession>,
-    mut card_q: Query<(&SideClockCard, &mut BackgroundColor, &mut BorderColor)>,
-    mut clock_q: Query<(&SideClockText, &mut Text, &mut TextColor), Without<SideAdvantageText>>,
-    mut adv_q: Query<
-        (&SideAdvantageText, &mut Text),
-        (
-            Without<SideClockText>,
-            Without<PgnBtnLabel>,
-            Without<ClaimDrawLabel>,
-        ),
-    >,
-    mut pgn_q: Query<
-        &mut Text,
-        (
-            With<PgnBtnLabel>,
-            Without<SideClockText>,
-            Without<SideAdvantageText>,
-            Without<ClaimDrawLabel>,
-        ),
-    >,
-    mut undo_q: Query<&mut Node, (With<UndoBtn>, Without<ClaimDrawBtn>)>,
-    mut claim_q: Query<&mut Node, (With<ClaimDrawBtn>, Without<UndoBtn>)>,
-    mut claim_lbl_q: Query<
-        &mut Text,
-        (
-            With<ClaimDrawLabel>,
-            Without<SideClockText>,
-            Without<SideAdvantageText>,
-            Without<PgnBtnLabel>,
-        ),
-    >,
-) {
-    let active_turn = session.game.turn();
-    let is_over = session.game.status().is_over();
-    let mat_diff = session.game.material_advantage();
-
-    if let Ok(mut undo_node) = undo_q.single_mut() {
-        undo_node.display = if session.game.rule_profile().allows_undo() && !is_over {
-            Display::Flex
-        } else {
-            Display::None
-        };
-    }
-
-    let claim_reason = if session.game.rule_profile().is_competitive() {
-        session.game.can_claim_draw()
-    } else {
-        None
-    };
-    if let Ok(mut claim_node) = claim_q.single_mut() {
-        claim_node.display = if claim_reason.is_some() {
-            Display::Flex
-        } else {
-            Display::None
-        };
-    }
-    if let (Some(reason), Ok(mut lbl)) = (claim_reason, claim_lbl_q.single_mut()) {
-        lbl.0 = format!("Tablas ({})", reason.label());
-    }
-
-    for (card, mut bg, mut bd) in &mut card_q {
-        let active = !is_over && card.0 == active_turn;
-        if active {
-            *bg = BackgroundColor(Color::srgb(0.24, 0.18, 0.13));
-            *bd = BorderColor::all(Color::srgb(0.88, 0.68, 0.34));
-        } else {
-            *bg = BackgroundColor(Color::srgb(0.15, 0.12, 0.10));
-            *bd = BorderColor::all(Color::srgb(0.32, 0.25, 0.18));
-        }
-    }
-
-    for (clk, mut txt, mut col) in &mut clock_q {
-        let secs = match clk.0 {
-            ChessColor::White => session.white_time_secs,
-            ChessColor::Black => session.black_time_secs,
-        };
-        txt.0 = format_clock(session.time_control, secs);
-        *col = if session.time_control != TimeControlPreset::Unlimited && secs < 20.0 {
-            TextColor(Color::srgb(0.96, 0.42, 0.38))
-        } else if !is_over && clk.0 == active_turn {
-            TextColor(Color::srgb(1.0, 0.92, 0.68))
-        } else {
-            TextColor(Color::srgb(0.74, 0.68, 0.58))
-        };
-    }
-
-    for (adv, mut txt) in &mut adv_q {
-        let pts = match adv.0 {
-            ChessColor::White => mat_diff,
-            ChessColor::Black => -mat_diff,
-        };
-        txt.0 = if pts > 0 {
-            format!("+{pts}")
-        } else {
-            String::new()
-        };
-    }
-
-    if let Ok(mut pgn_txt) = pgn_q.single_mut() {
-        pgn_txt.0 = match &session.pgn_feedback {
-            Some((msg, _)) => msg.clone(),
-            None => "Exportar PGN".to_string(),
-        };
-    }
-}
-
 fn sync_sound_hud_label(
     settings: Res<SoundSettings>,
     mut q: Query<&mut Text, With<SoundHudLabel>>,
 ) {
     if let Ok(mut txt) = q.single_mut() {
-        txt.0 = if settings.enabled {
-            "Sonido (M): Sí".to_string()
+        let next = if settings.enabled {
+            "Sonido (M): Sí"
         } else {
-            "Sonido (M): No".to_string()
+            "Sonido (M): No"
         };
+        set_text_if_changed(&mut txt, next);
     }
 }
 
@@ -1386,10 +1173,11 @@ fn sync_hud_layout_and_turn(
     if let Ok(win) = windows.single()
         && let Ok(mut txt) = fs_lbl_q.single_mut()
     {
-        txt.0 = match win.mode {
-            WindowMode::Windowed => "Pantalla Completa (F11)".to_string(),
-            _ => "Modo Ventana (F11)".to_string(),
+        let next = match win.mode {
+            WindowMode::Windowed => "Pantalla Completa (F11)",
+            _ => "Modo Ventana (F11)",
         };
+        set_text_if_changed(&mut txt, next);
     }
 
     if !session.hud_dirty {
@@ -1476,11 +1264,13 @@ fn sync_hud_layout_and_turn(
                 let f = session.faction_for(piece.color);
                 icon_img.image = sprites.get(f, piece.role);
                 icon_node.display = Display::Flex;
+                let guide = chess_core::Faction::piece_move_guide(piece.role);
                 txt.0 = format!(
-                    "{} — {}\n({} jugadas válidas)",
+                    "{} — {} ({} jugadas)\n{}",
                     f.display_name(),
                     f.piece_title(piece.role),
-                    session.legal_targets.len()
+                    session.legal_targets.len(),
+                    guide
                 );
             } else {
                 icon_node.display = Display::None;
@@ -1719,44 +1509,38 @@ fn piece_style_label(style: PieceSetStyle) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chess_core::{ChessGame, Square, replay_pgn_movetext};
+    use chess_core::Faction;
 
     #[test]
-    fn export_pgn_twice_same_second_creates_distinct_readable_files() {
-        let mut game = ChessGame::new();
-        game.try_make_move(Square::F2, Square::F3, None).unwrap();
-        game.try_make_move(Square::E7, Square::E5, None).unwrap();
-        game.try_make_move(Square::G2, Square::G4, None).unwrap();
-        game.try_make_move(Square::D8, Square::H4, None).unwrap();
+    fn move_guides_cover_all_roles_and_confirm_action_tracks_timeout() {
+        for faction in [
+            Faction::Mapuche,
+            Faction::RapaNui,
+            Faction::ClasicasBlancas,
+            Faction::ClasicasNegras,
+        ] {
+            for role in [
+                Role::Pawn,
+                Role::Knight,
+                Role::Bishop,
+                Role::Rook,
+                Role::Queen,
+                Role::King,
+            ] {
+                assert!(!faction.piece_title(role).trim().is_empty());
+                assert!(!Faction::piece_move_guide(role).trim().is_empty());
+            }
+        }
 
-        let pgn = game.to_pgn_with_options(
-            "Mapuche",
-            "Rapa Nui",
-            "Prueba Colisión",
-            Some("2026.12.22"),
-            Some("1"),
-            Some(TimeControlPreset::Rapid10Plus5),
-        );
-
-        let dir = std::env::temp_dir().join(format!(
-            "ajedrez_originario_pgn_test_{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-
-        let p1 = create_unique_pgn_file(&dir, "ajedrez_originario_same_sec", &pgn).unwrap();
-        let p2 = create_unique_pgn_file(&dir, "ajedrez_originario_same_sec", &pgn).unwrap();
-
-        assert_ne!(p1, p2);
-        let c1 = fs::read_to_string(&p1).unwrap();
-        let c2 = fs::read_to_string(&p2).unwrap();
-        assert_eq!(c1, c2);
-
-        let r1 = replay_pgn_movetext(&c1).expect("primer PGN legible");
-        let r2 = replay_pgn_movetext(&c2).expect("segundo PGN legible");
-        assert_eq!(r1, r2);
-        assert_eq!(r1.1, "0-1");
-
-        let _ = fs::remove_dir_all(&dir);
+        let mut confirm = PendingConfirmAction {
+            active: Some((ConfirmActionKind::Resign, 4.0)),
+        };
+        if let Some((_, ref mut rem)) = confirm.active {
+            *rem -= 5.0;
+            if *rem <= 0.0 {
+                confirm.active = None;
+            }
+        }
+        assert!(confirm.active.is_none());
     }
 }
