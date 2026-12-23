@@ -2,11 +2,83 @@ use std::collections::HashMap;
 use shakmaty::{
     Chess, Color, File, KnownOutcome, Move, Outcome, Piece, Position, Role, Square,
     fen::Fen,
-    san::San,
+    san::{San, SanPlus, Suffix},
 };
 
 use crate::ai::move_to_uci;
 use crate::bots::BotId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameRuleProfile {
+    Casual,
+    Entrenamiento,
+    Competitivo,
+}
+
+impl GameRuleProfile {
+    pub const ALL: [GameRuleProfile; 3] = [
+        GameRuleProfile::Casual,
+        GameRuleProfile::Entrenamiento,
+        GameRuleProfile::Competitivo,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GameRuleProfile::Casual => "Casual",
+            GameRuleProfile::Entrenamiento => "Entrenamiento",
+            GameRuleProfile::Competitivo => "Competitivo (FIDE)",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            GameRuleProfile::Casual => {
+                "Con Deshacer y barra en vivo. El reloj parte tras la 1ª jugada de Blancas."
+            }
+            GameRuleProfile::Entrenamiento => {
+                "Con Deshacer y evaluación activa. Reloj pausado al coronar; ideal para estudiar."
+            }
+            GameRuleProfile::Competitivo => {
+                "Sin Deshacer ni barra en vivo. Reloj corre al instante e incluso al coronar; reglas FIDE 3x/5x y 50/75."
+            }
+        }
+    }
+
+    pub fn allows_undo(self) -> bool {
+        !matches!(self, GameRuleProfile::Competitivo)
+    }
+
+    pub fn shows_live_eval(self) -> bool {
+        !matches!(self, GameRuleProfile::Competitivo)
+    }
+
+    pub fn clock_starts_immediately(self) -> bool {
+        matches!(self, GameRuleProfile::Competitivo)
+    }
+
+    pub fn clock_runs_during_promotion(self) -> bool {
+        matches!(self, GameRuleProfile::Competitivo)
+    }
+
+    pub fn is_competitive(self) -> bool {
+        matches!(self, GameRuleProfile::Competitivo)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawClaimReason {
+    ThreefoldRepetition,
+    FiftyMoveRule,
+}
+
+impl DrawClaimReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            DrawClaimReason::ThreefoldRepetition => "triple repetición",
+            DrawClaimReason::FiftyMoveRule => "regla de 50 jugadas",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeControlPreset {
@@ -59,6 +131,17 @@ impl TimeControlPreset {
             TimeControlPreset::Classical15Plus10 => 10.0,
         }
     }
+
+    pub fn pgn_tag_value(self) -> &'static str {
+        match self {
+            TimeControlPreset::Unlimited => "-",
+            TimeControlPreset::Bullet2Plus1 => "120+1",
+            TimeControlPreset::Blitz3Plus2 => "180+2",
+            TimeControlPreset::Blitz5Plus0 => "300",
+            TimeControlPreset::Rapid10Plus5 => "600+5",
+            TimeControlPreset::Classical15Plus10 => "900+10",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,8 +162,12 @@ pub enum GameStatus {
     Resigned { winner: Color },
     Stalemate,
     DrawInsufficientMaterial,
+    DrawTimeoutInsufficientMaterial,
     DrawFiftyMove,
+    DrawSeventyFiveMove,
     DrawThreefoldRepetition,
+    DrawFivefoldRepetition,
+    DrawByClaim(DrawClaimReason),
 }
 
 impl GameStatus {
@@ -92,8 +179,12 @@ impl GameStatus {
                 | GameStatus::Resigned { .. }
                 | GameStatus::Stalemate
                 | GameStatus::DrawInsufficientMaterial
+                | GameStatus::DrawTimeoutInsufficientMaterial
                 | GameStatus::DrawFiftyMove
+                | GameStatus::DrawSeventyFiveMove
                 | GameStatus::DrawThreefoldRepetition
+                | GameStatus::DrawFivefoldRepetition
+                | GameStatus::DrawByClaim(_)
         )
     }
 }
@@ -121,6 +212,7 @@ pub struct ChessGame {
     snapshots: Vec<PositionSnapshot>,
     repetition_counts: HashMap<String, usize>,
     forced_outcome: Option<GameStatus>,
+    rule_profile: GameRuleProfile,
 }
 
 impl Default for ChessGame {
@@ -131,7 +223,18 @@ impl Default for ChessGame {
 
 impl ChessGame {
     pub fn new() -> Self {
-        let position = Chess::default();
+        Self::new_with_profile(GameRuleProfile::Casual)
+    }
+
+    pub fn new_with_profile(rule_profile: GameRuleProfile) -> Self {
+        Self::from_position_with_profile(Chess::default(), rule_profile)
+    }
+
+    pub fn from_position(position: Chess) -> Self {
+        Self::from_position_with_profile(position, GameRuleProfile::Casual)
+    }
+
+    pub fn from_position_with_profile(position: Chess, rule_profile: GameRuleProfile) -> Self {
         let key = repetition_key(&position);
         let mut repetition_counts = HashMap::new();
         repetition_counts.insert(key.clone(), 1);
@@ -144,7 +247,12 @@ impl ChessGame {
             history: Vec::new(),
             repetition_counts,
             forced_outcome: None,
+            rule_profile,
         }
+    }
+
+    pub fn rule_profile(&self) -> GameRuleProfile {
+        self.rule_profile
     }
 
     pub fn position(&self) -> &Chess {
@@ -235,7 +343,7 @@ impl ChessGame {
                 .iter()
                 .find(|m| m.promotion() == Some(Role::Queen))
                 .cloned()
-                .unwrap_or_else(|| candidates[0].clone())
+                .unwrap_or_else(|| candidates[0])
         };
 
         self.apply_legal_move(chosen)
@@ -250,13 +358,19 @@ impl ChessGame {
         let from = mv.from().unwrap_or_else(|| mv.to());
         let to = display_to_square(&mv);
         let captured = self.captured_piece_for_move(&mv, mover_color);
-        let san = San::from_move(&self.position, mv.clone()).to_string();
+        let base_san = San::from_move(&self.position, mv);
 
         let next = self
             .position
             .clone()
-            .play(mv.clone())
+            .play(mv)
             .map_err(|_| "Movimiento ilegal")?;
+
+        let san = SanPlus {
+            san: base_san,
+            suffix: Suffix::from_position(&next),
+        }
+        .to_string();
 
         let key = repetition_key(&next);
         *self.repetition_counts.entry(key.clone()).or_insert(0) += 1;
@@ -278,22 +392,21 @@ impl ChessGame {
     }
 
     pub fn undo(&mut self) -> bool {
-        if self.forced_outcome.is_some() {
-            self.forced_outcome = None;
+        if self.forced_outcome.is_some() || self.status().is_over() {
+            return false;
         }
         if self.history.is_empty() || self.snapshots.len() <= 1 {
             return false;
         }
         self.history.pop();
-        if let Some(removed) = self.snapshots.pop() {
-            if let Some(count) = self.repetition_counts.get_mut(&removed.repetition_key) {
+        if let Some(removed) = self.snapshots.pop()
+            && let Some(count) = self.repetition_counts.get_mut(&removed.repetition_key) {
                 if *count > 1 {
                     *count -= 1;
                 } else {
                     self.repetition_counts.remove(&removed.repetition_key);
                 }
             }
-        }
         if let Some(prev) = self.snapshots.last() {
             self.position = prev.position.clone();
             true
@@ -310,14 +423,86 @@ impl ChessGame {
 
     pub fn flag_timeout(&mut self, loser: Color) {
         if !self.status().is_over() {
-            self.forced_outcome = Some(GameStatus::Timeout { winner: !loser });
+            if opponent_can_checkmate(&self.position, !loser) {
+                self.forced_outcome = Some(GameStatus::Timeout { winner: !loser });
+            } else {
+                self.forced_outcome = Some(GameStatus::DrawTimeoutInsufficientMaterial);
+            }
         }
+    }
+
+    pub fn current_repetition_count(&self) -> usize {
+        self.snapshots
+            .last()
+            .and_then(|s| self.repetition_counts.get(&s.repetition_key).copied())
+            .unwrap_or(1)
+    }
+
+    /// En modo competitivo permite reclamar tablas por triple repetición o regla de 50 jugadas
+    /// (siempre que la posición no sea mate).
+    pub fn can_claim_draw(&self) -> Option<DrawClaimReason> {
+        if self.status().is_over() {
+            return None;
+        }
+        if self.current_repetition_count() >= 3 {
+            return Some(DrawClaimReason::ThreefoldRepetition);
+        }
+        if self.position.halfmoves() >= 100 {
+            return Some(DrawClaimReason::FiftyMoveRule);
+        }
+        None
+    }
+
+    /// Reclamación por jugada prevista (FIDE Art. 9.2 / 9.3): si jugar `mv` produce 3x o 50 jugadas
+    /// sin dar mate ni quedar en mate, la jugada válida habilita la reclamación inmediata.
+    pub fn can_claim_draw_after_move(&self, mv: &Move) -> Option<DrawClaimReason> {
+        if self.status().is_over() {
+            return None;
+        }
+        let Ok(next) = self.position.clone().play(*mv) else {
+            return None;
+        };
+        if next.outcome().is_known() {
+            return None;
+        }
+        let next_key = repetition_key(&next);
+        let next_count = self.repetition_counts.get(&next_key).copied().unwrap_or(0) + 1;
+        if next_count >= 3 {
+            return Some(DrawClaimReason::ThreefoldRepetition);
+        }
+        if next.halfmoves() >= 100 {
+            return Some(DrawClaimReason::FiftyMoveRule);
+        }
+        None
+    }
+
+    pub fn claim_draw(&mut self) -> Result<GameStatus, &'static str> {
+        let Some(reason) = self.can_claim_draw() else {
+            return Err("No hay causal vigente para reclamar tablas");
+        };
+        let status = GameStatus::DrawByClaim(reason);
+        self.forced_outcome = Some(status.clone());
+        Ok(status)
+    }
+
+    pub fn claim_draw_after_move(&mut self, mv: Move) -> Result<GameStatus, &'static str> {
+        let Some(reason) = self.can_claim_draw_after_move(&mv) else {
+            return Err("La jugada prevista no habilita reclamación de tablas");
+        };
+        self.apply_legal_move(mv)?;
+        if self.status().is_over() {
+            return Ok(self.status());
+        }
+        let status = GameStatus::DrawByClaim(reason);
+        self.forced_outcome = Some(status.clone());
+        Ok(status)
     }
 
     pub fn status(&self) -> GameStatus {
         if let Some(ref forced) = self.forced_outcome {
             return forced.clone();
         }
+        // Prioridad absoluta al mate o tablas legales inmediatas (FIDE Art. 5 / 9.6)
         if let Outcome::Known(outcome) = self.position.outcome() {
             return match outcome {
                 KnownOutcome::Decisive { winner } => GameStatus::Checkmate { winner },
@@ -330,17 +515,20 @@ impl ChessGame {
                 }
             };
         }
-        if self.position.halfmoves() >= 100 {
-            return GameStatus::DrawFiftyMove;
-        }
-        if let Some(current) = self.snapshots.last() {
-            if self
-                .repetition_counts
-                .get(&current.repetition_key)
-                .copied()
-                .unwrap_or(0)
-                >= 3
-            {
+        let rep_count = self.current_repetition_count();
+        if self.rule_profile.is_competitive() {
+            // FIDE: 75 jugadas (150 halfmoves) y quíntuple repetición son automáticas
+            if self.position.halfmoves() >= 150 {
+                return GameStatus::DrawSeventyFiveMove;
+            }
+            if rep_count >= 5 {
+                return GameStatus::DrawFivefoldRepetition;
+            }
+        } else {
+            if self.position.halfmoves() >= 100 {
+                return GameStatus::DrawFiftyMove;
+            }
+            if rep_count >= 3 {
                 return GameStatus::DrawThreefoldRepetition;
             }
         }
@@ -376,6 +564,18 @@ impl ChessGame {
     }
 
     pub fn to_pgn(&self, white_name: &str, black_name: &str, event: &str) -> String {
+        self.to_pgn_with_options(white_name, black_name, event, None, None, None)
+    }
+
+    pub fn to_pgn_with_options(
+        &self,
+        white_name: &str,
+        black_name: &str,
+        event: &str,
+        date_pgn: Option<&str>,
+        round_pgn: Option<&str>,
+        time_control: Option<TimeControlPreset>,
+    ) -> String {
         let result = match self.status() {
             GameStatus::Checkmate { winner: Color::White }
             | GameStatus::Timeout { winner: Color::White }
@@ -385,14 +585,27 @@ impl ChessGame {
             | GameStatus::Resigned { winner: Color::Black } => "0-1",
             GameStatus::Stalemate
             | GameStatus::DrawInsufficientMaterial
+            | GameStatus::DrawTimeoutInsufficientMaterial
             | GameStatus::DrawFiftyMove
-            | GameStatus::DrawThreefoldRepetition => "1/2-1/2",
+            | GameStatus::DrawSeventyFiveMove
+            | GameStatus::DrawThreefoldRepetition
+            | GameStatus::DrawFivefoldRepetition
+            | GameStatus::DrawByClaim(_) => "1/2-1/2",
             GameStatus::InProgress | GameStatus::Check(_) => "*",
         };
 
+        let date_val = date_pgn
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("????.??.??");
+        let round_val = round_pgn.filter(|s| !s.trim().is_empty()).unwrap_or("?");
+
         let mut out = format!(
-            "[Event \"{event}\"]\n[Site \"Ajedrez Originario\"]\n[White \"{white_name}\"]\n[Black \"{black_name}\"]\n[Result \"{result}\"]\n\n"
+            "[Event \"{event}\"]\n[Site \"Ajedrez Originario\"]\n[Date \"{date_val}\"]\n[Round \"{round_val}\"]\n[White \"{white_name}\"]\n[Black \"{black_name}\"]\n[Result \"{result}\"]\n"
         );
+        if let Some(tc) = time_control {
+            out.push_str(&format!("[TimeControl \"{}\"]\n", tc.pgn_tag_value()));
+        }
+        out.push('\n');
         for (i, rec) in self.history.iter().enumerate() {
             if i % 2 == 0 {
                 out.push_str(&format!("{}. {} ", i / 2 + 1, rec.san));
@@ -434,6 +647,60 @@ impl ChessGame {
     }
 }
 
+/// Evalúa si `opponent` puede dar jaque mate mediante alguna serie de jugadas legales (FIDE Art. 6.9).
+pub fn opponent_can_checkmate(pos: &Chess, opponent: Color) -> bool {
+    let board = pos.board();
+    let opp_pieces = board.by_color(opponent);
+    let loser = !opponent;
+    let loser_pieces = board.by_color(loser);
+
+    // Un rey solo jamás puede dar mate.
+    if opp_pieces.count() <= 1 {
+        return false;
+    }
+
+    // Cualquier peón, torre o dama de `opponent` hace posible el mate.
+    if !(opp_pieces & (board.pawns() | board.rooks() | board.queens())).is_empty() {
+        return true;
+    }
+
+    let opp_knights = (opp_pieces & board.knights()).count();
+    let opp_bishops = opp_pieces & board.bishops();
+    let opp_bishop_count = opp_bishops.count();
+
+    let loser_has_only_king = loser_pieces.count() <= 1;
+    if loser_has_only_king {
+        // K+N vs K o K+B vs K (o varios alfiles del mismo color vs K) nunca pueden dar mate.
+        if opp_bishop_count == 0 && opp_knights <= 1 {
+            return false;
+        }
+        if opp_knights == 0 && has_only_same_color_bishops(opp_bishops) {
+            return false;
+        }
+    }
+
+    // K+B vs K+B con alfiles del mismo color y sin más piezas tampoco puede dar mate.
+    let loser_has_only_king_and_bishops =
+        (loser_pieces & !(board.kings() | board.bishops())).is_empty();
+    if opp_knights == 0 && loser_has_only_king_and_bishops {
+        let all_bishops = opp_bishops | (loser_pieces & board.bishops());
+        if has_only_same_color_bishops(all_bishops) {
+            return false;
+        }
+    }
+
+    true
+}
+
+fn has_only_same_color_bishops(bishops: shakmaty::Bitboard) -> bool {
+    if bishops.is_empty() {
+        return false;
+    }
+    let light_squares = shakmaty::Bitboard::LIGHT_SQUARES;
+    let dark_squares = shakmaty::Bitboard::DARK_SQUARES;
+    (bishops & light_squares).is_empty() || (bishops & dark_squares).is_empty()
+}
+
 pub fn display_to_square(mv: &Move) -> Square {
     match mv {
         Move::Castle { king, rook } => {
@@ -442,6 +709,39 @@ pub fn display_to_square(mv: &Move) -> Square {
         }
         _ => mv.to(),
     }
+}
+
+/// Lector PGN independiente basado en `shakmaty::san::SanPlus` para verificar archivos exportados.
+pub fn replay_pgn_movetext(pgn: &str) -> Result<(String, String), String> {
+    let mut result_hdr = String::from("*");
+    let mut movetext = Vec::new();
+    for line in pgn.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("[Result \"") {
+            result_hdr = rest.trim_end_matches("\"]").to_string();
+        } else if !trimmed.starts_with('[') && !trimmed.is_empty() {
+            movetext.push(trimmed);
+        }
+    }
+    let joined = movetext.join(" ");
+    let mut pos = Chess::default();
+    for tok in joined.split_whitespace() {
+        if tok.ends_with('.') || matches!(tok, "1-0" | "0-1" | "1/2-1/2" | "*") {
+            continue;
+        }
+        let sp: SanPlus = tok
+            .parse()
+            .map_err(|_| format!("Token SAN inválido en PGN: {tok}"))?;
+        let mv = sp
+            .san
+            .to_move(&pos)
+            .map_err(|e| format!("Jugada ilegal '{tok}': {e}"))?;
+        pos = pos
+            .play(mv)
+            .map_err(|e| format!("No se pudo aplicar '{tok}': {e}"))?;
+    }
+    let fen = Fen::from_position(&pos, shakmaty::EnPassantMode::Legal).to_string();
+    Ok((fen, result_hdr))
 }
 
 fn repetition_key(pos: &Chess) -> String {
@@ -534,5 +834,163 @@ mod tests {
 
         let pgn = game.to_pgn("Mapuche", "Rapa Nui", "Partida Local");
         assert!(pgn.contains("1. e4 d5 2. exd5 1-0"));
+    }
+
+    #[test]
+    fn fools_mate_pgn_includes_checkmate_suffix_and_checks() {
+        let mut game = ChessGame::new();
+        game.try_make_move(Square::F2, Square::F3, None).unwrap();
+        game.try_make_move(Square::E7, Square::E5, None).unwrap();
+        game.try_make_move(Square::G2, Square::G4, None).unwrap();
+        game.try_make_move(Square::D8, Square::H4, None).unwrap();
+
+        let pgn = game.to_pgn("Mapuche", "Rapa Nui", "Partida Local");
+        assert!(pgn.contains("[Result \"0-1\"]"));
+        assert!(pgn.contains("[Date \"????.??.??\"]"));
+        assert!(pgn.contains("[Round \"?\"]"));
+        assert!(
+            pgn.contains("1. f3 e5 2. g4 Qh4# 0-1"),
+            "PGN obtenido:\n{pgn}"
+        );
+    }
+
+    #[test]
+    fn san_suffix_distinguishes_normal_check_and_mate() {
+        let mut game = ChessGame::new();
+        let r1 = game.try_make_move(Square::E2, Square::E4, None).unwrap().san.clone();
+        let _ = game.try_make_move(Square::F7, Square::F6, None).unwrap();
+        let r3 = game.try_make_move(Square::D1, Square::H5, None).unwrap().san.clone();
+        assert_eq!(r1, "e4");
+        assert_eq!(r3, "Qh5+");
+    }
+
+    #[test]
+    fn timeout_against_lone_king_is_draw_and_undo_after_forced_end_is_blocked() {
+        // K+Q vs rey solo: si cae la bandera de Blancas (K+Q), Negras (rey solo) no pueden dar mate -> empate FIDE 6.9
+        let fen: Fen = "4k3/8/8/8/8/8/3Q4/4K3 w - - 0 1".parse().unwrap();
+        let pos: Chess = fen.into_position(shakmaty::CastlingMode::Standard).unwrap();
+        let mut game = ChessGame::from_position(pos);
+        game.flag_timeout(Color::White);
+        assert_ne!(
+            game.status(),
+            GameStatus::Timeout {
+                winner: Color::Black
+            },
+            "Un rey solo nunca puede ganar por tiempo (FIDE Art. 6.9)"
+        );
+        assert!(game.status().is_over());
+        assert!(!game.undo(), "No debe reanudar una partida ya cerrada por tiempo");
+    }
+
+    #[test]
+    fn en_passant_stalemate_four_promotions_and_repetition_undo() {
+        // 1. En passant
+        let mut ep_game = ChessGame::new();
+        ep_game.try_make_move(Square::E2, Square::E4, None).unwrap();
+        ep_game.try_make_move(Square::A7, Square::A6, None).unwrap();
+        ep_game.try_make_move(Square::E4, Square::E5, None).unwrap();
+        ep_game.try_make_move(Square::D7, Square::D5, None).unwrap();
+        ep_game.try_make_move(Square::E5, Square::D6, None).unwrap();
+        assert!(ep_game.piece_at(Square::D5).is_none());
+        assert_eq!(ep_game.piece_at(Square::D6).unwrap().role, Role::Pawn);
+
+        // 2. Cuatro promociones (Dama, Torre, Alfil, Caballo)
+        for role in [Role::Queen, Role::Rook, Role::Bishop, Role::Knight] {
+            let fen: Fen = "7k/4P3/8/8/8/8/8/4K3 w - - 0 1".parse().unwrap();
+            let pos: Chess = fen.into_position(shakmaty::CastlingMode::Standard).unwrap();
+            let mut g = ChessGame::from_position(pos);
+            g.try_make_move(Square::E7, Square::E8, Some(role)).unwrap();
+            assert_eq!(g.piece_at(Square::E8).unwrap().role, role);
+        }
+
+        // 3. Rey ahogado
+        let fen: Fen = "7k/5Q2/6K1/8/8/8/8/8 w - - 0 1".parse().unwrap();
+        let pos: Chess = fen.into_position(shakmaty::CastlingMode::Standard).unwrap();
+        let mut stale = ChessGame::from_position(pos);
+        stale.try_make_move(Square::F7, Square::G7, None).ok();
+        let fen2: Fen = "7k/5Q2/8/8/8/8/8/4K3 w - - 0 1".parse().unwrap();
+        let pos2: Chess = fen2.into_position(shakmaty::CastlingMode::Standard).unwrap();
+        let mut stale2 = ChessGame::from_position(pos2);
+        stale2.try_make_move(Square::F7, Square::G6, None).unwrap();
+        assert_eq!(stale2.status(), GameStatus::Stalemate);
+
+        // 4. Restauración de contador de repetición al deshacer
+        let mut rep = ChessGame::new();
+        for _ in 0..2 {
+            rep.try_make_move(Square::G1, Square::F3, None).unwrap();
+            rep.try_make_move(Square::G8, Square::F6, None).unwrap();
+            rep.try_make_move(Square::F3, Square::G1, None).unwrap();
+            rep.try_make_move(Square::F6, Square::G8, None).unwrap();
+        }
+        assert_eq!(rep.status(), GameStatus::DrawThreefoldRepetition);
+        // No permite deshacer tras tablas automáticas; probar antes del 3° ciclo
+        let mut rep2 = ChessGame::new();
+        rep2.try_make_move(Square::G1, Square::F3, None).unwrap();
+        rep2.try_make_move(Square::G8, Square::F6, None).unwrap();
+        rep2.try_make_move(Square::F3, Square::G1, None).unwrap();
+        rep2.try_make_move(Square::F6, Square::G8, None).unwrap();
+        assert_eq!(rep2.current_repetition_count(), 2);
+        assert!(rep2.undo());
+        assert_eq!(rep2.current_repetition_count(), 1);
+    }
+
+    #[test]
+    fn competitive_fide_claims_fivefold_75_move_and_checkmate_priority() {
+        // 1. Competitivo: 3x habilita reclamo, no tablas automáticas; 5x sí es automático
+        let mut comp = ChessGame::new_with_profile(GameRuleProfile::Competitivo);
+        let cycle = |g: &mut ChessGame| {
+            g.try_make_move(Square::G1, Square::F3, None).unwrap();
+            g.try_make_move(Square::G8, Square::F6, None).unwrap();
+            g.try_make_move(Square::F3, Square::G1, None).unwrap();
+            g.try_make_move(Square::F6, Square::G8, None).unwrap();
+        };
+        cycle(&mut comp);
+        cycle(&mut comp);
+        assert_eq!(comp.status(), GameStatus::InProgress);
+        assert_eq!(comp.can_claim_draw(), Some(DrawClaimReason::ThreefoldRepetition));
+
+        // 4ª repetición sigue viva hasta la 5ª (automática)
+        cycle(&mut comp);
+        assert_eq!(comp.status(), GameStatus::InProgress);
+        cycle(&mut comp);
+        assert_eq!(comp.status(), GameStatus::DrawFivefoldRepetition);
+
+        // 2. Reclamación por jugada prevista
+        let mut planned = ChessGame::new_with_profile(GameRuleProfile::Competitivo);
+        cycle(&mut planned);
+        planned.try_make_move(Square::G1, Square::F3, None).unwrap();
+        planned.try_make_move(Square::G8, Square::F6, None).unwrap();
+        planned.try_make_move(Square::F3, Square::G1, None).unwrap();
+        let last_knight = planned.legal_moves_from(Square::F6)
+            .into_iter()
+            .find(|m| m.to() == Square::G8)
+            .unwrap();
+        assert_eq!(
+            planned.can_claim_draw_after_move(&last_knight),
+            Some(DrawClaimReason::ThreefoldRepetition)
+        );
+        assert_eq!(
+            planned.claim_draw_after_move(last_knight).unwrap(),
+            GameStatus::DrawByClaim(DrawClaimReason::ThreefoldRepetition)
+        );
+
+        // 3. Prioridad absoluta del jaque mate sobre regla de 50 jugadas (halfmoves == 100 al dar mate)
+        let mate_fen: Fen = "6k1/4Q3/6K1/8/8/8/8/8 w - - 99 70".parse().unwrap();
+        let mate_pos: Chess = mate_fen.into_position(shakmaty::CastlingMode::Standard).unwrap();
+        let mut gmate = ChessGame::from_position_with_profile(mate_pos, GameRuleProfile::Casual);
+        gmate.try_make_move(Square::E7, Square::G7, None).unwrap();
+        assert_eq!(
+            gmate.status(),
+            GameStatus::Checkmate {
+                winner: Color::White
+            }
+        );
+
+        // 4. Regla de 75 jugadas automática en Competitivo
+        let hm149_fen: Fen = "4k3/8/8/8/8/8/8/4K2R w - - 149 90".parse().unwrap();
+        let hm149_pos: Chess = hm149_fen.into_position(shakmaty::CastlingMode::Standard).unwrap();
+        let mut g75 = ChessGame::from_position_with_profile(hm149_pos, GameRuleProfile::Competitivo);
+        g75.try_make_move(Square::H1, Square::G1, None).unwrap();
+        assert_eq!(g75.status(), GameStatus::DrawSeventyFiveMove);
     }
 }

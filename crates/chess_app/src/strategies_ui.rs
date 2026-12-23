@@ -124,7 +124,7 @@ fn build_browser_tree(
     sprites: &PieceSprites,
 ) {
     let list = filtered_strategies(browser.category);
-    let total_pages = (list.len().max(1) + PAGE_SIZE - 1) / PAGE_SIZE;
+    let total_pages = list.len().max(1).div_ceil(PAGE_SIZE);
     let page = browser.page.min(total_pages.saturating_sub(1));
     let start = page * PAGE_SIZE;
     let end = (start + PAGE_SIZE).min(list.len());
@@ -424,7 +424,7 @@ fn on_browser_click(
         }
         BrowserAction::NextPage => {
             let total = filtered_strategies(browser.category).len();
-            let total_pages = (total.max(1) + PAGE_SIZE - 1) / PAGE_SIZE;
+            let total_pages = total.max(1).div_ceil(PAGE_SIZE);
             if browser.page + 1 < total_pages {
                 browser.page += 1;
             }

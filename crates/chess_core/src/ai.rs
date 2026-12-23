@@ -54,13 +54,13 @@ pub fn choose_best_move_for_bot(
     let maximizing = pos.turn() == Color::White;
 
     let mut scored_moves: Vec<(Move, i32)> = Vec::with_capacity(moves.len());
-    let mut best_move = moves[0].clone();
+    let mut best_move = moves[0];
     let mut best_score = if maximizing { i32::MIN + 1 } else { i32::MAX - 1 };
     let mut alpha = i32::MIN + 1;
     let mut beta = i32::MAX - 1;
 
     for mv in moves {
-        let Ok(next) = pos.clone().play(mv.clone()) else {
+        let Ok(next) = pos.clone().play(mv) else {
             continue;
         };
         let score = alphabeta(
@@ -75,13 +75,13 @@ pub fn choose_best_move_for_bot(
         if maximizing {
             if score > best_score {
                 best_score = score;
-                best_move = mv.clone();
+                best_move = mv;
             }
             alpha = alpha.max(best_score);
         } else {
             if score < best_score {
                 best_score = score;
-                best_move = mv.clone();
+                best_move = mv;
             }
             beta = beta.min(best_score);
         }
@@ -102,7 +102,7 @@ pub fn choose_best_move_for_bot(
         if !candidates.is_empty() {
             let idx = deterministic_mix(history_uci.len(), pos.board().occupied().count())
                 % candidates.len();
-            return Some(candidates[idx].clone());
+            return Some(*candidates[idx]);
         }
     }
 
@@ -525,7 +525,7 @@ fn role_value(role: Role) -> i32 {
 }
 
 pub fn move_to_uci(mv: &Move) -> String {
-    UciMove::from_move(mv.clone(), CastlingMode::Standard).to_string()
+    UciMove::from_move(*mv, CastlingMode::Standard).to_string()
 }
 
 /// Evaluación rápida de la posición desde el punto de vista de Blancas (+ favorable Blancas, - favorable Negras).
@@ -563,7 +563,7 @@ pub fn evaluate_move_comparison(
     let mut moves: Vec<Move> = pos.legal_moves().into_iter().collect();
     order_moves(pos, &mut moves, profile.weights);
 
-    let mut best_move = played_mv.clone();
+    let mut best_move = *played_mv;
     let mut best_white_cp = if maximizing { i32::MIN + 1 } else { i32::MAX - 1 };
     let mut played_white_cp = 0i32;
 
@@ -573,7 +573,7 @@ pub fn evaluate_move_comparison(
 
     // Evaluar primero todas las jugadas legales con poda alfa-beta para hallar la mejor
     for mv in &moves {
-        let Ok(next) = pos.clone().play(mv.clone()) else {
+        let Ok(next) = pos.clone().play(*mv) else {
             continue;
         };
         let score = alphabeta(
@@ -588,13 +588,13 @@ pub fn evaluate_move_comparison(
         if maximizing {
             if score > best_white_cp {
                 best_white_cp = score;
-                best_move = mv.clone();
+                best_move = *mv;
             }
             alpha = alpha.max(best_white_cp);
         } else {
             if score < best_white_cp {
                 best_white_cp = score;
-                best_move = mv.clone();
+                best_move = *mv;
             }
             beta = beta.min(best_white_cp);
         }
@@ -603,7 +603,7 @@ pub fn evaluate_move_comparison(
     // Si la jugada realizada es distinta a la mejor, calcular su puntaje exacto sin cortes de alpha/beta del mejor
     if &best_move == played_mv {
         played_white_cp = best_white_cp;
-    } else if let Ok(after_played) = pos.clone().play(played_mv.clone()) {
+    } else if let Ok(after_played) = pos.clone().play(*played_mv) {
         played_white_cp = alphabeta(
             &after_played,
             depth.saturating_sub(1),

@@ -543,7 +543,7 @@ fn handle_board_clicks(
                 return;
             }
             if session.game.try_make_move(selected_sq, clicked_sq, None).is_ok() {
-                session.apply_clock_increment(turn);
+                session.record_move_played(turn);
                 let status = session.game.status();
                 if let Some(last) = session.game.last_move() {
                     sound_writer.write(sound_for_move(
@@ -562,15 +562,14 @@ fn handle_board_clicks(
         }
     }
 
-    if let Some(piece) = session.game.piece_at(clicked_sq) {
-        if piece.color == turn {
+    if let Some(piece) = session.game.piece_at(clicked_sq)
+        && piece.color == turn {
             session.selected = Some(clicked_sq);
             session.legal_targets = session.game.legal_target_squares_from(clicked_sq);
             session.board_dirty = true;
             session.hud_dirty = true;
             return;
         }
-    }
 
     if session.selected.is_some() {
         session.selected = None;
@@ -612,8 +611,8 @@ fn sync_board_playing(
         let faction = session.faction_for(piece.color);
         let pos = square_world_pos(sq, flipped, &metrics);
         let base_size = tile * 0.88;
-        if let Some((from_sq, to_sq)) = anim_pair {
-            if sq == to_sq && from_sq != to_sq {
+        if let Some((from_sq, to_sq)) = anim_pair
+            && sq == to_sq && from_sq != to_sq {
                 let start = square_world_pos(from_sq, flipped, &metrics);
                 commands.spawn((
                     Sprite {
@@ -634,7 +633,6 @@ fn sync_board_playing(
                 ));
                 continue;
             }
-        }
         commands.spawn((
             Sprite {
                 image: sprites.get(faction, piece.role),
@@ -735,8 +733,8 @@ fn sync_board_review(
         let faction = review.faction_for(piece.color);
         let pos = square_world_pos(sq, flipped, &metrics);
         let base_size = tile * 0.88;
-        if let Some((from_sq, to_sq)) = anim_pair {
-            if sq == to_sq && from_sq != to_sq {
+        if let Some((from_sq, to_sq)) = anim_pair
+            && sq == to_sq && from_sq != to_sq {
                 let start = square_world_pos(from_sq, flipped, &metrics);
                 commands.spawn((
                     Sprite {
@@ -757,7 +755,6 @@ fn sync_board_review(
                 ));
                 continue;
             }
-        }
         commands.spawn((
             Sprite {
                 image: sprites.get(faction, piece.role),
@@ -843,16 +840,18 @@ fn sync_eval_bar_playing(
     metrics: Res<BoardMetrics>,
     session: Res<GameSession>,
     mut anim: ResMut<EvalBarAnim>,
-    frame_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
-    bg_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarBg>, Without<EvalBarFrame>, Without<EvalBarFill>)>,
-    fill_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarFill>, Without<EvalBarFrame>, Without<EvalBarBg>)>,
-    score_q: Query<(&mut Text2d, &mut TextColor, &mut Transform), (With<EvalBarScore>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
+    frame_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>, Without<EvalBarScore>)>,
+    bg_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarBg>, Without<EvalBarFrame>, Without<EvalBarFill>, Without<EvalBarScore>)>,
+    fill_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarFill>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarScore>)>,
+    score_q: Query<(&mut Text2d, &mut TextColor, &mut Transform, &mut Visibility), (With<EvalBarScore>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
 ) {
+    let visible = session.game.rule_profile().shows_live_eval();
     update_eval_bar_visuals(
         time.delta_secs(),
         &metrics,
         session.live_eval_cp,
         session.board_flipped(),
+        visible,
         &mut anim,
         frame_q,
         bg_q,
@@ -866,10 +865,10 @@ fn sync_eval_bar_review(
     metrics: Res<BoardMetrics>,
     review: Res<ReviewSession>,
     mut anim: ResMut<EvalBarAnim>,
-    frame_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
-    bg_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarBg>, Without<EvalBarFrame>, Without<EvalBarFill>)>,
-    fill_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarFill>, Without<EvalBarFrame>, Without<EvalBarBg>)>,
-    score_q: Query<(&mut Text2d, &mut TextColor, &mut Transform), (With<EvalBarScore>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
+    frame_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>, Without<EvalBarScore>)>,
+    bg_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarBg>, Without<EvalBarFrame>, Without<EvalBarFill>, Without<EvalBarScore>)>,
+    fill_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarFill>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarScore>)>,
+    score_q: Query<(&mut Text2d, &mut TextColor, &mut Transform, &mut Visibility), (With<EvalBarScore>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
 ) {
     let white_cp = review
         .report
@@ -886,6 +885,7 @@ fn sync_eval_bar_review(
         &metrics,
         white_cp,
         review.flipped,
+        true,
         &mut anim,
         frame_q,
         bg_q,
@@ -900,12 +900,19 @@ fn update_eval_bar_visuals(
     metrics: &BoardMetrics,
     white_cp: i32,
     flipped: bool,
+    visible: bool,
     anim: &mut EvalBarAnim,
-    mut frame_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
-    mut bg_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarBg>, Without<EvalBarFrame>, Without<EvalBarFill>)>,
-    mut fill_q: Query<(&mut Sprite, &mut Transform), (With<EvalBarFill>, Without<EvalBarFrame>, Without<EvalBarBg>)>,
-    mut score_q: Query<(&mut Text2d, &mut TextColor, &mut Transform), (With<EvalBarScore>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
+    mut frame_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>, Without<EvalBarScore>)>,
+    mut bg_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarBg>, Without<EvalBarFrame>, Without<EvalBarFill>, Without<EvalBarScore>)>,
+    mut fill_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarFill>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarScore>)>,
+    mut score_q: Query<(&mut Text2d, &mut TextColor, &mut Transform, &mut Visibility), (With<EvalBarScore>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
 ) {
+    let vis = if visible {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+
     let target_pct = if white_cp >= 90_000 {
         1.0
     } else if white_cp <= -90_000 {
@@ -921,15 +928,18 @@ fn update_eval_bar_visuals(
     let bar_x = metrics.board_center.x - board_px * 0.5 - 46.0;
     let bar_y = metrics.board_center.y;
 
-    if let Ok((mut sp, mut tf)) = frame_q.single_mut() {
+    if let Ok((mut sp, mut tf, mut v)) = frame_q.single_mut() {
+        *v = vis;
         sp.custom_size = Some(Vec2::new(20.0, board_px + 6.0));
         tf.translation = Vec3::new(bar_x, bar_y, 0.5);
     }
-    if let Ok((mut sp, mut tf)) = bg_q.single_mut() {
+    if let Ok((mut sp, mut tf, mut v)) = bg_q.single_mut() {
+        *v = vis;
         sp.custom_size = Some(Vec2::new(14.0, board_px));
         tf.translation = Vec3::new(bar_x, bar_y, 0.8);
     }
-    if let Ok((mut sp, mut tf)) = fill_q.single_mut() {
+    if let Ok((mut sp, mut tf, mut v)) = fill_q.single_mut() {
+        *v = vis;
         let fill_h = (board_px * anim.current_white_pct).max(0.0);
         sp.custom_size = Some(Vec2::new(14.0, fill_h));
         let fill_y = if flipped {
@@ -939,7 +949,8 @@ fn update_eval_bar_visuals(
         };
         tf.translation = Vec3::new(bar_x, fill_y, 1.2);
     }
-    if let Ok((mut txt, mut col, mut tf)) = score_q.single_mut() {
+    if let Ok((mut txt, mut col, mut tf, mut v)) = score_q.single_mut() {
+        *v = vis;
         tf.translation = Vec3::new(bar_x, bar_y + board_px * 0.5 + 15.0, 1.5);
         if white_cp.abs() >= 90_000 {
             txt.0 = "M!".to_string();

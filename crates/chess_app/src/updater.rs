@@ -148,11 +148,10 @@ fn prefs_file_path() -> PathBuf {
         let dir = PathBuf::from(appdata).join("AjedrezOriginario");
         return dir.join("updater_prefs.json");
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent() {
             return dir.join("updater_prefs.json");
         }
-    }
     PathBuf::from("updater_prefs.json")
 }
 

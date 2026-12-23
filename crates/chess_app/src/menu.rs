@@ -19,6 +19,8 @@ enum MenuAction {
     ToggleHumanColor,
     PrevTimeControl,
     NextTimeControl,
+    PrevRuleProfile,
+    NextRuleProfile,
     OpenStrategies,
     ToggleFullscreen,
     CheckUpdatesNow,
@@ -66,6 +68,12 @@ struct HumanSideLabel;
 
 #[derive(Component)]
 struct TimeControlLabel;
+
+#[derive(Component)]
+struct RuleProfileLabel;
+
+#[derive(Component)]
+struct RuleProfileDescLabel;
 
 #[derive(Component)]
 struct FullscreenMenuLabel;
@@ -543,6 +551,82 @@ fn setup_menu(
                     });
                 });
 
+                // Perfil de reglas (Casual / Entrenamiento / Competitivo FIDE)
+                card.spawn((
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(3.0),
+                        padding: UiRect::axes(px(10.0), px(6.0)),
+                        border: UiRect::all(px(1.2)),
+                        border_radius: BorderRadius::all(px(8.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.16, 0.13, 0.11)),
+                    BorderColor::all(Color::srgb(0.45, 0.35, 0.23)),
+                ))
+                .with_children(|prof_box| {
+                    prof_box
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::SpaceBetween,
+                            column_gap: px(8.0),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            row.spawn((
+                                Node {
+                                    padding: UiRect::axes(px(8.0), px(3.0)),
+                                    border: UiRect::all(px(1.0)),
+                                    border_radius: BorderRadius::all(px(5.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgb(0.24, 0.19, 0.14)),
+                                BorderColor::all(Color::srgb(0.58, 0.43, 0.27)),
+                                MenuAction::PrevRuleProfile,
+                            ))
+                            .observe(on_menu_click)
+                            .with_child((
+                                Text::new("◀"),
+                                ui_font(12.0),
+                                TextColor(Color::srgb(0.95, 0.90, 0.80)),
+                            ));
+
+                            row.spawn((
+                                Text::new(format!("Reglas: {}", config.rule_profile.label())),
+                                ui_font(13.0),
+                                TextLayout::justify(Justify::Center),
+                                TextColor(Color::srgb(0.96, 0.88, 0.68)),
+                                RuleProfileLabel,
+                            ));
+
+                            row.spawn((
+                                Node {
+                                    padding: UiRect::axes(px(8.0), px(3.0)),
+                                    border: UiRect::all(px(1.0)),
+                                    border_radius: BorderRadius::all(px(5.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgb(0.24, 0.19, 0.14)),
+                                BorderColor::all(Color::srgb(0.58, 0.43, 0.27)),
+                                MenuAction::NextRuleProfile,
+                            ))
+                            .observe(on_menu_click)
+                            .with_child((
+                                Text::new("▶"),
+                                ui_font(12.0),
+                                TextColor(Color::srgb(0.95, 0.90, 0.80)),
+                            ));
+                        });
+
+                    prof_box.spawn((
+                        Text::new(config.rule_profile.description()),
+                        ui_font(11.0),
+                        TextColor(Color::srgb(0.79, 0.74, 0.65)),
+                        RuleProfileDescLabel,
+                    ));
+                });
+
                 // Fila utilitaria: Biblioteca de Estrategias + Pantalla Completa
                 card.spawn(Node {
                     flex_direction: FlexDirection::Row,
@@ -778,6 +862,8 @@ fn on_menu_click(
         }
         MenuAction::PrevTimeControl => config.cycle_time_control(-1),
         MenuAction::NextTimeControl => config.cycle_time_control(1),
+        MenuAction::PrevRuleProfile => config.cycle_rule_profile(-1),
+        MenuAction::NextRuleProfile => config.cycle_rule_profile(1),
         MenuAction::OpenStrategies => {
             next_state.set(AppState::Strategies);
         }
@@ -799,11 +885,10 @@ fn on_menu_click(
         }
         MenuAction::ToggleAutoInstall => {
             updater.toggle_auto_install();
-            if updater.prefs.auto_install {
-                if let Some(info) = updater.available_release().cloned() {
+            if updater.prefs.auto_install
+                && let Some(info) = updater.available_release().cloned() {
                     trigger_update_install(&mut commands, &mut updater, info);
                 }
-            }
         }
         MenuAction::InstallUpdateNow => {
             if let Some(info) = updater.available_release().cloned() {
@@ -819,13 +904,42 @@ fn on_menu_click(
 
 fn sync_menu_clock_ui(
     config: Res<MatchConfig>,
-    mut q: Query<&mut Text, With<TimeControlLabel>>,
+    mut clock_q: Query<
+        &mut Text,
+        (
+            With<TimeControlLabel>,
+            Without<RuleProfileLabel>,
+            Without<RuleProfileDescLabel>,
+        ),
+    >,
+    mut prof_q: Query<
+        &mut Text,
+        (
+            With<RuleProfileLabel>,
+            Without<TimeControlLabel>,
+            Without<RuleProfileDescLabel>,
+        ),
+    >,
+    mut desc_q: Query<
+        &mut Text,
+        (
+            With<RuleProfileDescLabel>,
+            Without<TimeControlLabel>,
+            Without<RuleProfileLabel>,
+        ),
+    >,
 ) {
     if !config.is_changed() {
         return;
     }
-    if let Ok(mut txt) = q.single_mut() {
+    if let Ok(mut txt) = clock_q.single_mut() {
         txt.0 = format!("Reloj: {}", config.time_control.label());
+    }
+    if let Ok(mut txt) = prof_q.single_mut() {
+        txt.0 = format!("Reglas: {}", config.rule_profile.label());
+    }
+    if let Ok(mut txt) = desc_q.single_mut() {
+        txt.0 = config.rule_profile.description().to_string();
     }
 }
 
@@ -914,11 +1028,10 @@ fn sync_menu_update_ui(
             Display::None
         };
     }
-    if let Some(tag) = avail_tag {
-        if let Ok(mut txt) = texts.p3().single_mut() {
+    if let Some(tag) = avail_tag
+        && let Ok(mut txt) = texts.p3().single_mut() {
             txt.0 = format!("Actualizar a {tag}");
         }
-    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1027,14 +1140,13 @@ fn refresh_menu_ui(
         ),
     >,
 ) {
-    if let Ok(win) = windows.single() {
-        if let Ok(mut txt) = fs_lbl_q.single_mut() {
+    if let Ok(win) = windows.single()
+        && let Ok(mut txt) = fs_lbl_q.single_mut() {
             txt.0 = match win.mode {
                 WindowMode::Windowed => "Pantalla Completa (F11)".to_string(),
                 _ => "Modo Ventana (F11)".to_string(),
             };
         }
-    }
 
     if !config.is_changed() {
         return;

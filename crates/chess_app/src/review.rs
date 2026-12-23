@@ -264,12 +264,11 @@ fn trigger_and_poll_move_explain(
                     cache
                         .entries
                         .insert((ply, key), (expl.clone(), used.clone()));
-                    if let Some(ref mut report) = review.report {
-                        if let Some(mv) = report.moves.get_mut(ply) {
+                    if let Some(ref mut report) = review.report
+                        && let Some(mv) = report.moves.get_mut(ply) {
                             mv.explanation = expl;
                             mv.analyzer_used = used;
                         }
-                    }
                     review.last_ai_error = None;
                 }
                 Err(err) => {
@@ -880,13 +879,12 @@ fn on_review_click(
             review.ui_dirty = true;
         }
         ReviewAction::StartOllama => {
-            if let Some(ref exe) = registry.ollama_exe {
-                if spawn_ollama_serve(exe) {
+            if let Some(ref exe) = registry.ollama_exe
+                && spawn_ollama_serve(exe) {
                     cache.ollama_boot_timer = Some(1.8);
                     review.last_ai_error = None;
                     review.ui_dirty = true;
                 }
-            }
         }
         ReviewAction::ReexplainMove => {
             let active = registry.resolve_active();

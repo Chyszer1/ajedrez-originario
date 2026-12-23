@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
 use std::path::PathBuf;
 use bevy::asset::AssetPlugin;
@@ -34,11 +35,10 @@ use updater::UpdaterPlugin;
 
 fn resolve_assets_dir() -> String {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent() {
             candidates.push(dir.join("assets"));
         }
-    }
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("assets"));
         candidates.push(cwd.join("crates/chess_app/assets"));

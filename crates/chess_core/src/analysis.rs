@@ -1,4 +1,4 @@
-use shakmaty::{Chess, Color, Move, Position, Role, Square, san::San};
+use shakmaty::{Chess, Color, Move, Position, Role, Square, san::SanPlus};
 
 use crate::ai::evaluate_move_comparison;
 use crate::game::{MoveRecord, display_to_square};
@@ -125,7 +125,7 @@ pub fn analyze_game_history(history: &[MoveRecord]) -> GameReviewReport {
             }
         }
         analyses.push(analysis);
-        if let Ok(next) = pos.clone().play(rec.mv.clone()) {
+        if let Ok(next) = pos.clone().play(rec.mv) {
             pos = next;
         }
     }
@@ -155,9 +155,9 @@ pub fn analyze_single_move(pos_before: &Chess, rec: &MoveRecord, ply_index: usiz
         evaluate_move_comparison(pos_before, &rec.mv, depth);
 
     let cp_loss = (eval_best_cp - eval_after_cp).max(0);
-    let pos_after = pos_before.clone().play(rec.mv.clone()).unwrap_or_else(|_| pos_before.clone());
+    let pos_after = pos_before.clone().play(rec.mv).unwrap_or_else(|_| pos_before.clone());
 
-    let quality = if pos_after.is_checkmate() || legal_count <= 1 || &best_mv == &rec.mv || cp_loss <= 20 {
+    let quality = if pos_after.is_checkmate() || legal_count <= 1 || best_mv == rec.mv || cp_loss <= 20 {
         MoveQuality::Excelente
     } else if eval_after_cp <= -90_000 && eval_best_cp > -90_000 {
         MoveQuality::ErrorGrave
@@ -191,7 +191,7 @@ pub fn analyze_single_move(pos_before: &Chess, rec: &MoveRecord, ply_index: usiz
                 build_excellent_explanation(&rec.san, &facts),
             )
         } else {
-            let best_san = San::from_move(pos_before, best_mv.clone()).to_string();
+            let best_san = SanPlus::from_move(pos_before.clone(), best_mv).to_string();
             let best_from = best_mv.from().unwrap_or_else(|| best_mv.to());
             let best_to = display_to_square(&best_mv);
             let expl = build_non_excellent_explanation(&rec.san, quality, &best_san, &facts);
@@ -293,21 +293,19 @@ fn collect_tactical_facts(
     {
         facts.push("Disputa activamente el centro del tablero.".to_string());
     }
-    if let Some(from_sq) = played_mv.from() {
-        if let Some(p) = pos_before.board().piece_at(from_sq) {
-            if matches!(p.role, Role::Knight | Role::Bishop)
+    if let Some(from_sq) = played_mv.from()
+        && let Some(p) = pos_before.board().piece_at(from_sq)
+            && matches!(p.role, Role::Knight | Role::Bishop)
                 && matches!(from_sq.rank(), shakmaty::Rank::First | shakmaty::Rank::Eighth)
                 && !matches!(to_sq.rank(), shakmaty::Rank::First | shakmaty::Rank::Eighth)
             {
                 facts.push(format!("Desarrolla {} hacia una casilla activa.", role_name_es(p.role)));
             }
-        }
-    }
 
     // Qué lograba la mejor alternativa si no fue Excelente
     if quality != MoveQuality::Excelente {
-        let best_san = San::from_move(pos_before, best_mv.clone()).to_string();
-        if let Ok(pos_best) = pos_before.clone().play(best_mv.clone()) {
+        let best_san = SanPlus::from_move(pos_before.clone(), *best_mv).to_string();
+        if let Ok(pos_best) = pos_before.clone().play(*best_mv) {
             if pos_best.is_checkmate() {
                 facts.push(format!("La alternativa {} daba jaque mate inmediato.", best_san));
             } else if let Some(cap) = best_mv.capture() {

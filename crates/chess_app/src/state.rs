@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use chess_core::{
     BOT_PROFILES, BotId, ChessGame, Color, ComplexityLevel, Faction, GameMode, GamePhase,
-    GameReviewReport, HistoricalSchool, MoveRecord, Piece, Square, StrategicStyle,
+    GameReviewReport, GameRuleProfile, HistoricalSchool, MoveRecord, Piece, Square, StrategicStyle,
     TimeControlPreset,
 };
 
@@ -74,6 +74,7 @@ pub struct MatchConfig {
     /// En modo vs IA, qué color juega la persona humana.
     pub human_color: Color,
     pub time_control: TimeControlPreset,
+    pub rule_profile: GameRuleProfile,
 }
 
 impl Default for MatchConfig {
@@ -86,11 +87,22 @@ impl Default for MatchConfig {
             black_faction: Faction::RapaNui,
             human_color: Color::White,
             time_control: TimeControlPreset::Rapid10Plus5,
+            rule_profile: GameRuleProfile::Casual,
         }
     }
 }
 
 impl MatchConfig {
+    pub fn cycle_rule_profile(&mut self, delta: isize) {
+        let len = GameRuleProfile::ALL.len() as isize;
+        let cur = GameRuleProfile::ALL
+            .iter()
+            .position(|&p| p == self.rule_profile)
+            .unwrap_or(0) as isize;
+        let next = (cur + delta).rem_euclid(len) as usize;
+        self.rule_profile = GameRuleProfile::ALL[next];
+    }
+
     pub fn cycle_time_control(&mut self, delta: isize) {
         let len = TimeControlPreset::ALL.len() as isize;
         let cur = TimeControlPreset::ALL
@@ -209,6 +221,9 @@ pub struct GameSession {
     pub time_control: TimeControlPreset,
     pub white_time_secs: f32,
     pub black_time_secs: f32,
+    /// Instantánea `(blancas, negras)` tras cada media jugada (índice 0 = inicio).
+    pub clock_history: Vec<(f32, f32)>,
+    pub game_revision: u64,
     pub pgn_feedback: Option<(String, f32)>,
 }
 
@@ -216,7 +231,7 @@ impl GameSession {
     pub fn from_config(cfg: &MatchConfig) -> Self {
         let initial_secs = cfg.time_control.initial_secs();
         Self {
-            game: ChessGame::new(),
+            game: ChessGame::new_with_profile(cfg.rule_profile),
             mode: cfg.game_mode(),
             piece_style: cfg.piece_style,
             white_faction: cfg.white_faction,
@@ -235,6 +250,8 @@ impl GameSession {
             time_control: cfg.time_control,
             white_time_secs: initial_secs,
             black_time_secs: initial_secs,
+            clock_history: vec![(initial_secs, initial_secs)],
+            game_revision: 1,
             pgn_feedback: None,
         }
     }
@@ -248,6 +265,71 @@ impl GameSession {
             Color::White => self.white_time_secs += inc,
             Color::Black => self.black_time_secs += inc,
         }
+    }
+
+    /// Registra el cierre de una jugada: aplica incremento al jugador que movió,
+    /// guarda instantánea exacta de relojes para Deshacer e invalida tareas previas.
+    pub fn record_move_played(&mut self, mover: Color) {
+        self.apply_clock_increment(mover);
+        self.clock_history
+            .push((self.white_time_secs, self.black_time_secs));
+        self.game_revision = self.game_revision.wrapping_add(1);
+    }
+
+    /// Deshace el último turno humano (1 ply en local, hasta 2 plies vs IA)
+    /// restaurando ambos relojes sin duplicar incrementos. Bloqueado en partidas cerradas o modo Competitivo.
+    pub fn undo_last_human_turn(&mut self) -> bool {
+        if self.ai_thinking || self.game.status().is_over() || !self.game.rule_profile().allows_undo() {
+            return false;
+        }
+        let mut undone = false;
+        match self.mode {
+            GameMode::LocalTwoPlayer => {
+                if self.game.undo() {
+                    if self.clock_history.len() > 1 {
+                        self.clock_history.pop();
+                    }
+                    undone = true;
+                }
+            }
+            GameMode::VsAi { human_color, .. } => {
+                if self.game.undo() {
+                    if self.clock_history.len() > 1 {
+                        self.clock_history.pop();
+                    }
+                    undone = true;
+                    if self.game.turn() != human_color && self.game.undo()
+                        && self.clock_history.len() > 1 {
+                            self.clock_history.pop();
+                        }
+                }
+            }
+        }
+        if !undone {
+            return false;
+        }
+        if let Some(&(w, b)) = self.clock_history.last() {
+            self.white_time_secs = w;
+            self.black_time_secs = b;
+        }
+        self.game_revision = self.game_revision.wrapping_add(1);
+        self.selected = None;
+        self.legal_targets.clear();
+        self.pending_promotion = None;
+        self.animate_last_move = false;
+        self.board_dirty = true;
+        self.hud_dirty = true;
+        true
+    }
+
+    pub fn mark_forced_end(&mut self) {
+        self.game_revision = self.game_revision.wrapping_add(1);
+        self.ai_thinking = false;
+        self.selected = None;
+        self.legal_targets.clear();
+        self.pending_promotion = None;
+        self.board_dirty = true;
+        self.hud_dirty = true;
     }
 
     pub fn toggle_piece_style(&mut self) {
@@ -268,7 +350,8 @@ impl GameSession {
     }
 
     pub fn reset(&mut self) {
-        self.game = ChessGame::new();
+        let profile = self.game.rule_profile();
+        self.game = ChessGame::new_with_profile(profile);
         self.selected = None;
         self.legal_targets.clear();
         self.pending_promotion = None;
@@ -281,6 +364,8 @@ impl GameSession {
         let initial_secs = self.time_control.initial_secs();
         self.white_time_secs = initial_secs;
         self.black_time_secs = initial_secs;
+        self.clock_history = vec![(initial_secs, initial_secs)];
+        self.game_revision = self.game_revision.wrapping_add(1);
         self.pgn_feedback = None;
     }
 
@@ -347,7 +432,7 @@ impl ReviewSession {
         let mut boards_after = Vec::with_capacity(session.game.history().len());
         let history = session.game.history().to_vec();
         for rec in &history {
-            let _ = replay.apply_legal_move(rec.mv.clone());
+            let _ = replay.apply_legal_move(rec.mv);
             boards_after.push(replay.board_pieces());
         }
         let current_ply = history.len().saturating_sub(1);
@@ -372,5 +457,88 @@ impl ReviewSession {
             Color::White => self.white_faction,
             Color::Black => self.black_faction,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_restores_both_clocks_without_increment_duplication() {
+        // Caso 1: Con incremento (3+2), 2 medias jugadas vs IA
+        let cfg = MatchConfig {
+            time_control: TimeControlPreset::Blitz3Plus2,
+            rule_profile: GameRuleProfile::Casual,
+            ..Default::default()
+        };
+        let mut session = GameSession::from_config(&cfg);
+        assert_eq!(session.white_time_secs, 180.0);
+        assert_eq!(session.black_time_secs, 180.0);
+
+        // Humano gasta 6s y mueve e4 (+2s -> 176.0)
+        session.white_time_secs -= 6.0;
+        session.game.try_make_move(Square::E2, Square::E4, None).unwrap();
+        session.record_move_played(Color::White);
+        assert!((session.white_time_secs - 176.0).abs() < 0.01);
+
+        // IA gasta 4s y mueve e5 (+2s -> 178.0)
+        session.black_time_secs -= 4.0;
+        session.game.try_make_move(Square::E7, Square::E5, None).unwrap();
+        session.record_move_played(Color::Black);
+        assert!((session.black_time_secs - 178.0).abs() < 0.01);
+
+        // Deshacer vuelve a ANTES de la jugada humana: (180.0, 180.0), sin duplicar incrementos
+        assert!(session.undo_last_human_turn());
+        assert!((session.white_time_secs - 180.0).abs() < 0.01);
+        assert!((session.black_time_secs - 180.0).abs() < 0.01);
+        assert_eq!(session.game.history().len(), 0);
+
+        // Caso 2: Sin incremento (5+0) en modo 2 jugadores
+        let cfg2 = MatchConfig {
+            mode_choice: MenuModeChoice::TwoPlayers,
+            time_control: TimeControlPreset::Blitz5Plus0,
+            ..Default::default()
+        };
+        let mut local = GameSession::from_config(&cfg2);
+        local.white_time_secs -= 10.0;
+        local.game.try_make_move(Square::D2, Square::D4, None).unwrap();
+        local.record_move_played(Color::White);
+        local.black_time_secs -= 7.0;
+        local.game.try_make_move(Square::D7, Square::D5, None).unwrap();
+        local.record_move_played(Color::Black);
+
+        assert!(local.undo_last_human_turn());
+        // Blancas conserva 290s, Negras recupera sus 300s previos a d5
+        assert!((local.white_time_secs - 290.0).abs() < 0.01);
+        assert!((local.black_time_secs - 300.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn competitive_profile_blocks_undo_and_hides_eval_and_forced_end_cannot_undo() {
+        let cfg = MatchConfig {
+            rule_profile: GameRuleProfile::Competitivo,
+            ..Default::default()
+        };
+        let mut comp = GameSession::from_config(&cfg);
+        assert!(!comp.game.rule_profile().shows_live_eval());
+        assert!(comp.game.rule_profile().clock_starts_immediately());
+        assert!(comp.game.rule_profile().clock_runs_during_promotion());
+        comp.game.try_make_move(Square::E2, Square::E4, None).unwrap();
+        comp.record_move_played(Color::White);
+        assert!(!comp.undo_last_human_turn());
+
+        // En Casual tampoco se puede reanudar por Deshacer tras tiempo agotado
+        let cfg_casual = MatchConfig {
+            rule_profile: GameRuleProfile::Casual,
+            ..Default::default()
+        };
+        let mut casual = GameSession::from_config(&cfg_casual);
+        casual.game.try_make_move(Square::E2, Square::E4, None).unwrap();
+        casual.record_move_played(Color::White);
+        casual.white_time_secs = 0.0;
+        casual.game.flag_timeout(Color::White);
+        casual.mark_forced_end();
+        assert!(!casual.undo_last_human_turn());
     }
 }
