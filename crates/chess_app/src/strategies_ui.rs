@@ -75,32 +75,83 @@ fn sub_categories(tab: TaxonomyTab) -> Vec<(&'static str, StrategyCategory)> {
     match tab {
         TaxonomyTab::All => vec![("Todas", StrategyCategory::All)],
         TaxonomyTab::BySchool => vec![
-            ("Romántica", StrategyCategory::School(HistoricalSchool::Romantic)),
-            ("Clásica", StrategyCategory::School(HistoricalSchool::Classical)),
-            ("Hipermoderna", StrategyCategory::School(HistoricalSchool::Hypermodern)),
-            ("Soviética", StrategyCategory::School(HistoricalSchool::Soviet)),
-            ("Moderna", StrategyCategory::School(HistoricalSchool::Modern)),
-            ("Era IA", StrategyCategory::School(HistoricalSchool::NeuralAi)),
+            (
+                "Romántica",
+                StrategyCategory::School(HistoricalSchool::Romantic),
+            ),
+            (
+                "Clásica",
+                StrategyCategory::School(HistoricalSchool::Classical),
+            ),
+            (
+                "Hipermoderna",
+                StrategyCategory::School(HistoricalSchool::Hypermodern),
+            ),
+            (
+                "Soviética",
+                StrategyCategory::School(HistoricalSchool::Soviet),
+            ),
+            (
+                "Moderna",
+                StrategyCategory::School(HistoricalSchool::Modern),
+            ),
+            (
+                "Era IA",
+                StrategyCategory::School(HistoricalSchool::NeuralAi),
+            ),
         ],
         TaxonomyTab::ByStyle => vec![
-            ("Ataque", StrategyCategory::Style(StrategicStyle::AggressiveAttack)),
-            ("Posicional", StrategyCategory::Style(StrategicStyle::PositionalControl)),
-            ("Hipermoderno", StrategyCategory::Style(StrategicStyle::HypermodernCounter)),
-            ("Profilaxis", StrategyCategory::Style(StrategicStyle::ProphylacticSolid)),
-            ("Finales", StrategyCategory::Style(StrategicStyle::EndgameTechnique)),
-            ("Espacio IA", StrategyCategory::Style(StrategicStyle::DynamicSpaceAi)),
+            (
+                "Ataque",
+                StrategyCategory::Style(StrategicStyle::AggressiveAttack),
+            ),
+            (
+                "Posicional",
+                StrategyCategory::Style(StrategicStyle::PositionalControl),
+            ),
+            (
+                "Hipermoderno",
+                StrategyCategory::Style(StrategicStyle::HypermodernCounter),
+            ),
+            (
+                "Profilaxis",
+                StrategyCategory::Style(StrategicStyle::ProphylacticSolid),
+            ),
+            (
+                "Finales",
+                StrategyCategory::Style(StrategicStyle::EndgameTechnique),
+            ),
+            (
+                "Espacio IA",
+                StrategyCategory::Style(StrategicStyle::DynamicSpaceAi),
+            ),
         ],
         TaxonomyTab::ByPhase => vec![
             ("Apertura", StrategyCategory::Phase(GamePhase::Opening)),
-            ("Medio Juego", StrategyCategory::Phase(GamePhase::Middlegame)),
+            (
+                "Medio Juego",
+                StrategyCategory::Phase(GamePhase::Middlegame),
+            ),
             ("Final", StrategyCategory::Phase(GamePhase::Endgame)),
             ("Transversal", StrategyCategory::Phase(GamePhase::Universal)),
         ],
         TaxonomyTab::ByComplexity => vec![
-            ("Iniciación", StrategyCategory::Complexity(ComplexityLevel::Beginner)),
-            ("Intermedio", StrategyCategory::Complexity(ComplexityLevel::Intermediate)),
-            ("Avanzado", StrategyCategory::Complexity(ComplexityLevel::Advanced)),
-            ("Maestro", StrategyCategory::Complexity(ComplexityLevel::Master)),
+            (
+                "Iniciación",
+                StrategyCategory::Complexity(ComplexityLevel::Beginner),
+            ),
+            (
+                "Intermedio",
+                StrategyCategory::Complexity(ComplexityLevel::Intermediate),
+            ),
+            (
+                "Avanzado",
+                StrategyCategory::Complexity(ComplexityLevel::Advanced),
+            ),
+            (
+                "Maestro",
+                StrategyCategory::Complexity(ComplexityLevel::Master),
+            ),
         ],
     }
 }

@@ -71,13 +71,15 @@ impl LocalAiRegistry {
             }
             AnalyzerKind::Auto => {
                 if self.ollama_running
-                    && let Some((best, _)) = self.ollama_models.first() {
-                        return AnalyzerKind::Ollama(best.clone());
-                    }
+                    && let Some((best, _)) = self.ollama_models.first()
+                {
+                    return AnalyzerKind::Ollama(best.clone());
+                }
                 if self.lmstudio_running
-                    && let Some(first) = self.lmstudio_models.first() {
-                        return AnalyzerKind::LmStudio(first.clone());
-                    }
+                    && let Some(first) = self.lmstudio_models.first()
+                {
+                    return AnalyzerKind::LmStudio(first.clone());
+                }
                 AnalyzerKind::InternalRust
             }
         }
@@ -150,40 +152,43 @@ pub fn detect_local_ai_snapshot() -> LocalAiRegistry {
     // 1. Probar Ollama en localhost:11434
     if let Ok(mut resp) = agent.get("http://127.0.0.1:11434/api/tags").call()
         && let Ok(body) = resp.body_mut().read_to_string()
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
-                reg.ollama_running = true;
-                if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
-                    for item in arr {
-                        let name = item
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default()
-                            .to_string();
-                        if name.is_empty() || name.to_lowercase().contains("embed") {
-                            continue;
-                        }
-                        let size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-                        reg.ollama_models.push((name, size));
-                    }
-                    // Ordenar por tamaño descendente (mejor modelo primero)
-                    reg.ollama_models.sort_by_key(|a| std::cmp::Reverse(a.1));
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&body)
+    {
+        reg.ollama_running = true;
+        if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
+            for item in arr {
+                let name = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                if name.is_empty() || name.to_lowercase().contains("embed") {
+                    continue;
                 }
+                let size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                reg.ollama_models.push((name, size));
             }
+            // Ordenar por tamaño descendente (mejor modelo primero)
+            reg.ollama_models.sort_by_key(|a| std::cmp::Reverse(a.1));
+        }
+    }
 
     // 2. Probar LM Studio en localhost:1234
     if let Ok(mut resp) = agent.get("http://127.0.0.1:1234/v1/models").call()
         && let Ok(body) = resp.body_mut().read_to_string()
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
-                reg.lmstudio_running = true;
-                if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
-                    for item in arr {
-                        if let Some(id) = item.get("id").and_then(|v| v.as_str())
-                            && !id.to_lowercase().contains("embed") {
-                                reg.lmstudio_models.push(id.to_string());
-                            }
-                    }
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&body)
+    {
+        reg.lmstudio_running = true;
+        if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(id) = item.get("id").and_then(|v| v.as_str())
+                    && !id.to_lowercase().contains("embed")
+                {
+                    reg.lmstudio_models.push(id.to_string());
                 }
             }
+        }
+    }
 
     reg
 }

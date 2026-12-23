@@ -5,9 +5,7 @@ use std::process::{Command, Stdio};
 
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, WindowMode};
-use chess_core::{
-    Color as ChessColor, GameMode, GameStatus, Role, TimeControlPreset, bot_profile,
-};
+use chess_core::{Color as ChessColor, GameMode, GameStatus, Role, TimeControlPreset, bot_profile};
 
 use crate::assets::PieceSprites;
 use crate::sound::{ChessSoundEvent, SoundSettings, sound_for_move};
@@ -287,7 +285,8 @@ fn setup_hud(
                             ChessColor::White => "Blancas",
                             ChessColor::Black => "Negras",
                         };
-                        let init_clock = format_clock(session.time_control, session.white_time_secs);
+                        let init_clock =
+                            format_clock(session.time_control, session.white_time_secs);
                         vs_row
                             .spawn((
                                 Node {
@@ -322,7 +321,11 @@ fn setup_hud(
                                             SideBadgeCrest(color),
                                         ));
                                         top_row.spawn((
-                                            Text::new(format!("{} ({})", faction.display_name(), side_tag)),
+                                            Text::new(format!(
+                                                "{} ({})",
+                                                faction.display_name(),
+                                                side_tag
+                                            )),
                                             ui_font(11.5),
                                             TextColor(Color::srgb(0.90, 0.84, 0.74)),
                                             SideBadgeLabel(color),
@@ -1135,11 +1138,16 @@ fn export_pgn_file_and_clipboard(pgn: &str) -> String {
 
 fn pgn_export_dir() -> PathBuf {
     if let Ok(profile) = std::env::var("USERPROFILE") {
-        let docs = PathBuf::from(profile).join("Documents").join("AjedrezOriginario").join("partidas");
+        let docs = PathBuf::from(profile)
+            .join("Documents")
+            .join("AjedrezOriginario")
+            .join("partidas");
         return docs;
     }
     if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata).join("AjedrezOriginario").join("partidas");
+        return PathBuf::from(appdata)
+            .join("AjedrezOriginario")
+            .join("partidas");
     }
     PathBuf::from("partidas")
 }
@@ -1156,9 +1164,10 @@ fn copy_text_to_windows_clipboard(text: &str) -> bool {
         return false;
     };
     if let Some(mut stdin) = child.stdin.take()
-        && stdin.write_all(text.as_bytes()).is_err() {
-            return false;
-        }
+        && stdin.write_all(text.as_bytes()).is_err()
+    {
+        return false;
+    }
     child.wait().is_ok_and(|s| s.success())
 }
 
@@ -1171,11 +1180,34 @@ fn sync_hud_clocks_and_advantage(
     session: Res<GameSession>,
     mut card_q: Query<(&SideClockCard, &mut BackgroundColor, &mut BorderColor)>,
     mut clock_q: Query<(&SideClockText, &mut Text, &mut TextColor), Without<SideAdvantageText>>,
-    mut adv_q: Query<(&SideAdvantageText, &mut Text), (Without<SideClockText>, Without<PgnBtnLabel>, Without<ClaimDrawLabel>)>,
-    mut pgn_q: Query<&mut Text, (With<PgnBtnLabel>, Without<SideClockText>, Without<SideAdvantageText>, Without<ClaimDrawLabel>)>,
+    mut adv_q: Query<
+        (&SideAdvantageText, &mut Text),
+        (
+            Without<SideClockText>,
+            Without<PgnBtnLabel>,
+            Without<ClaimDrawLabel>,
+        ),
+    >,
+    mut pgn_q: Query<
+        &mut Text,
+        (
+            With<PgnBtnLabel>,
+            Without<SideClockText>,
+            Without<SideAdvantageText>,
+            Without<ClaimDrawLabel>,
+        ),
+    >,
     mut undo_q: Query<&mut Node, (With<UndoBtn>, Without<ClaimDrawBtn>)>,
     mut claim_q: Query<&mut Node, (With<ClaimDrawBtn>, Without<UndoBtn>)>,
-    mut claim_lbl_q: Query<&mut Text, (With<ClaimDrawLabel>, Without<SideClockText>, Without<SideAdvantageText>, Without<PgnBtnLabel>)>,
+    mut claim_lbl_q: Query<
+        &mut Text,
+        (
+            With<ClaimDrawLabel>,
+            Without<SideClockText>,
+            Without<SideAdvantageText>,
+            Without<PgnBtnLabel>,
+        ),
+    >,
 ) {
     let active_turn = session.game.turn();
     let is_over = session.game.status().is_over();
@@ -1352,12 +1384,13 @@ fn sync_hud_layout_and_turn(
     >,
 ) {
     if let Ok(win) = windows.single()
-        && let Ok(mut txt) = fs_lbl_q.single_mut() {
-            txt.0 = match win.mode {
-                WindowMode::Windowed => "Pantalla Completa (F11)".to_string(),
-                _ => "Modo Ventana (F11)".to_string(),
-            };
-        }
+        && let Ok(mut txt) = fs_lbl_q.single_mut()
+    {
+        txt.0 = match win.mode {
+            WindowMode::Windowed => "Pantalla Completa (F11)".to_string(),
+            _ => "Modo Ventana (F11)".to_string(),
+        };
+    }
 
     if !session.hud_dirty {
         return;
@@ -1396,7 +1429,11 @@ fn sync_hud_layout_and_turn(
 
     if let Ok(mut txt) = turn_q.single_mut() {
         txt.0 = if session.ai_thinking {
-            format!("Pensando IA: {} ({})...", turn_faction.display_name(), side_label)
+            format!(
+                "Pensando IA: {} ({})...",
+                turn_faction.display_name(),
+                side_label
+            )
         } else {
             match session.game.status() {
                 GameStatus::Check(_) => format!(
@@ -1481,15 +1518,53 @@ fn sync_hud_factions_and_captures(
     mut commands: Commands,
     session: Res<GameSession>,
     sprites: Res<PieceSprites>,
-    mut side_crests_q: Query<(&SideBadgeCrest, &mut ImageNode), (Without<CapturedCrest>, Without<PromoCardIcon>)>,
-    mut side_labels_q: Query<(&SideBadgeLabel, &mut Text), (Without<CapturedLabel>, Without<GameOverText>, Without<PromoCardLabel>)>,
-    mut cap_crests_q: Query<(&CapturedCrest, &mut ImageNode), (Without<SideBadgeCrest>, Without<PromoCardIcon>)>,
-    mut cap_labels_q: Query<(&CapturedLabel, &mut Text), (Without<SideBadgeLabel>, Without<GameOverText>, Without<PromoCardLabel>)>,
+    mut side_crests_q: Query<
+        (&SideBadgeCrest, &mut ImageNode),
+        (Without<CapturedCrest>, Without<PromoCardIcon>),
+    >,
+    mut side_labels_q: Query<
+        (&SideBadgeLabel, &mut Text),
+        (
+            Without<CapturedLabel>,
+            Without<GameOverText>,
+            Without<PromoCardLabel>,
+        ),
+    >,
+    mut cap_crests_q: Query<
+        (&CapturedCrest, &mut ImageNode),
+        (Without<SideBadgeCrest>, Without<PromoCardIcon>),
+    >,
+    mut cap_labels_q: Query<
+        (&CapturedLabel, &mut Text),
+        (
+            Without<SideBadgeLabel>,
+            Without<GameOverText>,
+            Without<PromoCardLabel>,
+        ),
+    >,
     mut over_banner_q: Query<&mut Node, (With<GameOverBanner>, Without<PromotionModal>)>,
-    mut over_text_q: Query<&mut Text, (With<GameOverText>, Without<PromoCardLabel>, Without<SideBadgeLabel>, Without<CapturedLabel>)>,
+    mut over_text_q: Query<
+        &mut Text,
+        (
+            With<GameOverText>,
+            Without<PromoCardLabel>,
+            Without<SideBadgeLabel>,
+            Without<CapturedLabel>,
+        ),
+    >,
     mut promo_modal_q: Query<&mut Node, (With<PromotionModal>, Without<GameOverBanner>)>,
-    mut promo_icons_q: Query<(&PromoCardIcon, &mut ImageNode), (Without<SideBadgeCrest>, Without<CapturedCrest>)>,
-    mut promo_labels_q: Query<(&PromoCardLabel, &mut Text), (Without<GameOverText>, Without<SideBadgeLabel>, Without<CapturedLabel>)>,
+    mut promo_icons_q: Query<
+        (&PromoCardIcon, &mut ImageNode),
+        (Without<SideBadgeCrest>, Without<CapturedCrest>),
+    >,
+    mut promo_labels_q: Query<
+        (&PromoCardLabel, &mut Text),
+        (
+            Without<GameOverText>,
+            Without<SideBadgeLabel>,
+            Without<CapturedLabel>,
+        ),
+    >,
     cap_top_q: Query<(Entity, Option<&Children>), With<CapturedTopRow>>,
     cap_bot_q: Query<(Entity, Option<&Children>), With<CapturedBottomRow>>,
 ) {
@@ -1505,7 +1580,11 @@ fn sync_hud_factions_and_captures(
             ChessColor::White => "Blancas",
             ChessColor::Black => "Negras",
         };
-        txt.0 = format!("{} ({})", session.faction_for(badge.0).display_name(), side_tag);
+        txt.0 = format!(
+            "{} ({})",
+            session.faction_for(badge.0).display_name(),
+            side_tag
+        );
     }
     for (cap, mut img) in &mut cap_crests_q {
         img.image = sprites.crest(session.faction_for(cap.0));

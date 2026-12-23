@@ -219,7 +219,13 @@ pub static BOT_PROFILES: &[BotProfile] = &[
         estimated_elo: 1420,
         school: HistoricalSchool::Hypermodern,
         style: StrategicStyle::HypermodernCounter,
-        strategy_ids: &["nimzo_indian", "kings_indian", "grunfeld", "reti_opening", "english_opening"],
+        strategy_ids: &[
+            "nimzo_indian",
+            "kings_indian",
+            "grunfeld",
+            "reti_opening",
+            "english_opening",
+        ],
         summary: "Escuela Hipermoderna (Nimzowitsch / India de Rey / Réti): fianchetta alfiles en g2/g7/b2, cede espacio inicial y destruye el centro rival desde los costados.",
         weights: BotEvalWeights {
             center_control: 12,
@@ -311,7 +317,12 @@ pub static BOT_PROFILES: &[BotProfile] = &[
         estimated_elo: 1750,
         school: HistoricalSchool::Soviet,
         style: StrategicStyle::AggressiveAttack,
-        strategy_ids: &["tal_sacrificial_attack", "sicilian_najdorf", "sicilian_dragon", "outposts_and_pawn_storm"],
+        strategy_ids: &[
+            "tal_sacrificial_attack",
+            "sicilian_najdorf",
+            "sicilian_dragon",
+            "outposts_and_pawn_storm",
+        ],
         summary: "Inspirado en Mikhail Tal: busca posiciones agudas (Siciliana Najdorf/Dragón), lanza tormentas de peones y prioriza la iniciativa sobre el rey enemigo.",
         weights: BotEvalWeights {
             center_control: 18,
@@ -342,7 +353,12 @@ pub static BOT_PROFILES: &[BotProfile] = &[
         estimated_elo: 1950,
         school: HistoricalSchool::NeuralAi,
         style: StrategicStyle::DynamicSpaceAi,
-        strategy_ids: &["alphazero_flank_space", "jobava_london", "catalan_opening", "sicilian_najdorf"],
+        strategy_ids: &[
+            "alphazero_flank_space",
+            "jobava_london",
+            "catalan_opening",
+            "sicilian_najdorf",
+        ],
         summary: "Era de redes neuronales (AlphaZero / Jobava / Stockfish NNUE): combina cálculo profundo con avances laterales h4/a4, alta movilidad y presión universal.",
         weights: BotEvalWeights {
             center_control: 22,
@@ -398,9 +414,12 @@ mod tests {
                     let uci: UciMove = token
                         .parse()
                         .unwrap_or_else(|_| panic!("Invalid UCI '{token}' in {}", profile.name));
-                    let mv = uci
-                        .to_move(&pos)
-                        .unwrap_or_else(|_| panic!("Illegal move '{token}' in line '{line}' for {}", profile.name));
+                    let mv = uci.to_move(&pos).unwrap_or_else(|_| {
+                        panic!(
+                            "Illegal move '{token}' in line '{line}' for {}",
+                            profile.name
+                        )
+                    });
                     pos = pos.play(mv).unwrap();
                 }
             }

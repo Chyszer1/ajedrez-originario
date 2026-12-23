@@ -1,11 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
-use std::path::PathBuf;
 use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode, WindowResolution};
 use bevy::winit::WINIT_WINDOWS;
+use std::path::PathBuf;
 
 mod ai_runner;
 mod assets;
@@ -36,14 +36,18 @@ use updater::UpdaterPlugin;
 fn resolve_assets_dir() -> String {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent() {
-            candidates.push(dir.join("assets"));
-        }
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("assets"));
+    }
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("assets"));
         candidates.push(cwd.join("crates/chess_app/assets"));
     }
-    candidates.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets")));
+    candidates.push(PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets"
+    )));
 
     for c in candidates {
         if c.join("sprites/mapuche/king.png").exists() {
@@ -57,10 +61,7 @@ fn spawn_camera(mut commands: Commands) {
     commands.spawn(Camera2d);
 }
 
-fn set_window_icon(
-    windows: Query<Entity, With<PrimaryWindow>>,
-    sprites: Res<PieceSprites>,
-) {
+fn set_window_icon(windows: Query<Entity, With<PrimaryWindow>>, sprites: Res<PieceSprites>) {
     let Ok(entity) = windows.single() else {
         return;
     };
@@ -113,7 +114,10 @@ fn main() {
         .init_resource::<BoardMetrics>()
         .init_resource::<PieceSprites>()
         .init_resource::<LocalAiRegistry>()
-        .add_systems(Startup, (spawn_camera, set_window_icon, start_local_ai_probe))
+        .add_systems(
+            Startup,
+            (spawn_camera, set_window_icon, start_local_ai_probe),
+        )
         .add_systems(Update, toggle_fullscreen_hotkey)
         .add_plugins((
             MenuPlugin,

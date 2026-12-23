@@ -886,9 +886,10 @@ fn on_menu_click(
         MenuAction::ToggleAutoInstall => {
             updater.toggle_auto_install();
             if updater.prefs.auto_install
-                && let Some(info) = updater.available_release().cloned() {
-                    trigger_update_install(&mut commands, &mut updater, info);
-                }
+                && let Some(info) = updater.available_release().cloned()
+            {
+                trigger_update_install(&mut commands, &mut updater, info);
+            }
         }
         MenuAction::InstallUpdateNow => {
             if let Some(info) = updater.available_release().cloned() {
@@ -1029,9 +1030,10 @@ fn sync_menu_update_ui(
         };
     }
     if let Some(tag) = avail_tag
-        && let Ok(mut txt) = texts.p3().single_mut() {
-            txt.0 = format!("Actualizar a {tag}");
-        }
+        && let Ok(mut txt) = texts.p3().single_mut()
+    {
+        txt.0 = format!("Actualizar a {tag}");
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1141,12 +1143,13 @@ fn refresh_menu_ui(
     >,
 ) {
     if let Ok(win) = windows.single()
-        && let Ok(mut txt) = fs_lbl_q.single_mut() {
-            txt.0 = match win.mode {
-                WindowMode::Windowed => "Pantalla Completa (F11)".to_string(),
-                _ => "Modo Ventana (F11)".to_string(),
-            };
-        }
+        && let Ok(mut txt) = fs_lbl_q.single_mut()
+    {
+        txt.0 = match win.mode {
+            WindowMode::Windowed => "Pantalla Completa (F11)".to_string(),
+            _ => "Modo Ventana (F11)".to_string(),
+        };
+    }
 
     if !config.is_changed() {
         return;
@@ -1174,7 +1177,11 @@ fn refresh_menu_ui(
 
     let is_vs_bot = config.mode_choice == MenuModeChoice::VsBot;
     if let Ok(mut node) = bot_panel_q.single_mut() {
-        node.display = if is_vs_bot { Display::Flex } else { Display::None };
+        node.display = if is_vs_bot {
+            Display::Flex
+        } else {
+            Display::None
+        };
     }
 
     let bot = &BOT_PROFILES[config.bot_index % BOT_PROFILES.len()];
@@ -1207,7 +1214,11 @@ fn refresh_menu_ui(
     }
 
     if let Ok(mut node) = human_btn_q.single_mut() {
-        node.display = if is_vs_bot { Display::Flex } else { Display::None };
+        node.display = if is_vs_bot {
+            Display::Flex
+        } else {
+            Display::None
+        };
     }
 
     if let Ok(mut txt) = human_lbl_q.single_mut() {
@@ -1249,5 +1260,9 @@ fn human_side_text(cfg: &MatchConfig) -> String {
         ChessColor::White => "Blancas (1° turno)",
         ChessColor::Black => "Negras (2° turno)",
     };
-    format!("Tu bando: {} — {}  (clic para cambiar)", faction.display_name(), side)
+    format!(
+        "Tu bando: {} — {}  (clic para cambiar)",
+        faction.display_name(),
+        side
+    )
 }

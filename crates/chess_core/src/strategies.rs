@@ -398,17 +398,29 @@ pub static STRATEGY_CATALOG: &[ChessStrategy] = &[
 ];
 
 pub fn strategies_by_school(school: HistoricalSchool) -> Vec<&'static ChessStrategy> {
-    STRATEGY_CATALOG.iter().filter(|s| s.school == school).collect()
+    STRATEGY_CATALOG
+        .iter()
+        .filter(|s| s.school == school)
+        .collect()
 }
 
 pub fn strategies_by_style(style: StrategicStyle) -> Vec<&'static ChessStrategy> {
-    STRATEGY_CATALOG.iter().filter(|s| s.style == style).collect()
+    STRATEGY_CATALOG
+        .iter()
+        .filter(|s| s.style == style)
+        .collect()
 }
 
 pub fn strategies_by_phase(phase: GamePhase) -> Vec<&'static ChessStrategy> {
-    STRATEGY_CATALOG.iter().filter(|s| s.phase == phase).collect()
+    STRATEGY_CATALOG
+        .iter()
+        .filter(|s| s.phase == phase)
+        .collect()
 }
 
 pub fn strategies_by_complexity(level: ComplexityLevel) -> Vec<&'static ChessStrategy> {
-    STRATEGY_CATALOG.iter().filter(|s| s.complexity == level).collect()
+    STRATEGY_CATALOG
+        .iter()
+        .filter(|s| s.complexity == level)
+        .collect()
 }

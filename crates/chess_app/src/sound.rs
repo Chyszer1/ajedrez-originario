@@ -36,11 +36,7 @@ pub enum ChessSoundEvent {
     GameOver,
 }
 
-pub fn sound_for_move(
-    san: &str,
-    captured: bool,
-    status: &GameStatus,
-) -> ChessSoundEvent {
+pub fn sound_for_move(san: &str, captured: bool, status: &GameStatus) -> ChessSoundEvent {
     if status.is_over() {
         ChessSoundEvent::GameOver
     } else if matches!(status, GameStatus::Check(_)) {
@@ -83,10 +79,7 @@ impl FromWorld for SoundBank {
     }
 }
 
-fn toggle_mute_hotkey(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut settings: ResMut<SoundSettings>,
-) {
+fn toggle_mute_hotkey(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<SoundSettings>) {
     if keys.just_pressed(KeyCode::KeyM) {
         settings.enabled = !settings.enabled;
     }
@@ -150,8 +143,8 @@ fn synth_capture() -> Vec<f32> {
         let noise = ((seed >> 16) as f32 / 32768.0) - 1.0;
 
         let attack = (t / 0.0015).min(1.0);
-        let snap = (TAU * 360.0 * t).sin() * (-t * 95.0).exp() * 0.48
-            + noise * (-t * 165.0).exp() * 0.24;
+        let snap =
+            (TAU * 360.0 * t).sin() * (-t * 95.0).exp() * 0.48 + noise * (-t * 165.0).exp() * 0.24;
         let thud_t = (t - 0.016).max(0.0);
         let thud = if t >= 0.016 {
             (TAU * 150.0 * thud_t).sin() * (-thud_t * 48.0).exp() * 0.52
@@ -209,7 +202,7 @@ fn synth_gameover() -> Vec<f32> {
         let env = (t / 0.012).min(1.0) * (-t * 7.5).exp();
         let c5 = (TAU * 523.25 * t).sin() * 0.22;
         let e5 = if t >= 0.06 {
-            (TAU * 659.25 * (t - 0.06)).sin() * ((- (t - 0.06)) * 7.5).exp() * 0.20
+            (TAU * 659.25 * (t - 0.06)).sin() * ((-(t - 0.06)) * 7.5).exp() * 0.20
         } else {
             0.0
         };

@@ -55,7 +55,11 @@ pub fn choose_best_move_for_bot(
 
     let mut scored_moves: Vec<(Move, i32)> = Vec::with_capacity(moves.len());
     let mut best_move = moves[0];
-    let mut best_score = if maximizing { i32::MIN + 1 } else { i32::MAX - 1 };
+    let mut best_score = if maximizing {
+        i32::MIN + 1
+    } else {
+        i32::MAX - 1
+    };
     let mut alpha = i32::MIN + 1;
     let mut beta = i32::MAX - 1;
 
@@ -132,7 +136,8 @@ fn match_opening_book(pos: &Chess, history_uci: &[String], profile: &BotProfile)
         return None;
     }
 
-    let pick = matching_next[deterministic_mix(history_uci.len(), profile.estimated_elo as usize) % matching_next.len()];
+    let pick = matching_next[deterministic_mix(history_uci.len(), profile.estimated_elo as usize)
+        % matching_next.len()];
     let uci: UciMove = pick.parse().ok()?;
     uci.to_move(pos).ok()
 }
@@ -180,7 +185,15 @@ fn alphabeta(
             let Ok(next) = pos.clone().play(mv) else {
                 continue;
             };
-            value = value.max(alphabeta(&next, depth - 1, q_depth, alpha, beta, false, profile));
+            value = value.max(alphabeta(
+                &next,
+                depth - 1,
+                q_depth,
+                alpha,
+                beta,
+                false,
+                profile,
+            ));
             alpha = alpha.max(value);
             if alpha >= beta {
                 break;
@@ -193,7 +206,15 @@ fn alphabeta(
             let Ok(next) = pos.clone().play(mv) else {
                 continue;
             };
-            value = value.min(alphabeta(&next, depth - 1, q_depth, alpha, beta, true, profile));
+            value = value.min(alphabeta(
+                &next,
+                depth - 1,
+                q_depth,
+                alpha,
+                beta,
+                true,
+                profile,
+            ));
             beta = beta.min(value);
             if alpha >= beta {
                 break;
@@ -405,7 +426,10 @@ fn evaluate_position(pos: &Chess, w: BotEvalWeights) -> i32 {
                             Color::Black => Rank::Seventh,
                         };
                         let shield_sq = Square::from_coords(sq.file(), shield_rank);
-                        if board.piece_at(shield_sq).is_some_and(|p| p.role == Role::Pawn && p.color == piece.color) {
+                        if board
+                            .piece_at(shield_sq)
+                            .is_some_and(|p| p.role == Role::Pawn && p.color == piece.color)
+                        {
                             bonus += w.king_safety / 2;
                         }
                     } else if rank >= 2 {
@@ -553,18 +577,18 @@ pub fn evaluate_position_cp(pos: &Chess, depth: u8) -> i32 {
 
 /// Evalúa la mejor jugada desde `pos` y también el puntaje de una jugada específica `played_mv`
 /// desde la perspectiva del bando que mueve (`+` favorable al que mueve, `-` desfavorable).
-pub fn evaluate_move_comparison(
-    pos: &Chess,
-    played_mv: &Move,
-    depth: u8,
-) -> (Move, i32, i32) {
+pub fn evaluate_move_comparison(pos: &Chess, played_mv: &Move, depth: u8) -> (Move, i32, i32) {
     let profile = bot_profile(BotId::OraculoNeural);
     let maximizing = pos.turn() == Color::White;
     let mut moves: Vec<Move> = pos.legal_moves().into_iter().collect();
     order_moves(pos, &mut moves, profile.weights);
 
     let mut best_move = *played_mv;
-    let mut best_white_cp = if maximizing { i32::MIN + 1 } else { i32::MAX - 1 };
+    let mut best_white_cp = if maximizing {
+        i32::MIN + 1
+    } else {
+        i32::MAX - 1
+    };
     let mut played_white_cp = 0i32;
 
     let q_depth = 3;
@@ -641,7 +665,11 @@ mod tests {
         let pos = Chess::default();
         for profile in BOT_PROFILES {
             let mv = choose_best_move_for_bot(&pos, &[], profile.id);
-            assert!(mv.is_some(), "Bot {} failed to choose opening move", profile.name);
+            assert!(
+                mv.is_some(),
+                "Bot {} failed to choose opening move",
+                profile.name
+            );
         }
     }
 }

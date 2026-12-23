@@ -149,9 +149,10 @@ fn prefs_file_path() -> PathBuf {
         return dir.join("updater_prefs.json");
     }
     if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent() {
-            return dir.join("updater_prefs.json");
-        }
+        && let Some(dir) = exe.parent()
+    {
+        return dir.join("updater_prefs.json");
+    }
     PathBuf::from("updater_prefs.json")
 }
 
@@ -278,7 +279,10 @@ fn fetch_latest_release() -> Result<CheckOutcome, String> {
     let agent = build_https_agent(Duration::from_secs(10));
     let mut resp = agent
         .get(GITHUB_LATEST_URL)
-        .header("User-Agent", &format!("Ajedrez-Originario/{CURRENT_VERSION}"))
+        .header(
+            "User-Agent",
+            &format!("Ajedrez-Originario/{CURRENT_VERSION}"),
+        )
         .header("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| format!("Sin conexión con GitHub ({e})"))?;
@@ -361,13 +365,16 @@ fn download_and_schedule_install(info: &ReleaseInfo) -> Result<String, String> {
     let agent = build_https_agent(Duration::from_secs(180));
     let mut resp = agent
         .get(&info.download_url)
-        .header("User-Agent", &format!("Ajedrez-Originario/{CURRENT_VERSION}"))
+        .header(
+            "User-Agent",
+            &format!("Ajedrez-Originario/{CURRENT_VERSION}"),
+        )
         .call()
         .map_err(|e| format!("Error al descargar: {e}"))?;
 
     let mut reader = resp.body_mut().as_reader();
-    let mut file =
-        fs::File::create(&tmp_path).map_err(|e| format!("No se pudo crear archivo temporal: {e}"))?;
+    let mut file = fs::File::create(&tmp_path)
+        .map_err(|e| format!("No se pudo crear archivo temporal: {e}"))?;
 
     let mut total_bytes: u64 = 0;
     let mut magic = [0u8; 2];

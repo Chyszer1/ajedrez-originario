@@ -123,7 +123,10 @@ fn world_pos_to_square(world: Vec2, flipped: bool, metrics: &BoardMetrics) -> Op
     }
     let file_idx = if flipped { 7 - col } else { col } as u32;
     let rank_idx = if flipped { 7 - row } else { row } as u32;
-    Some(Square::from_coords(File::new(file_idx), Rank::new(rank_idx)))
+    Some(Square::from_coords(
+        File::new(file_idx),
+        Rank::new(rank_idx),
+    ))
 }
 
 fn setup_board_playing(
@@ -137,7 +140,12 @@ fn setup_board_playing(
         *metrics = BoardMetrics::compute(win.width(), win.height(), session.sidebar_collapsed);
     }
     eval_anim.current_white_pct = 0.5;
-    spawn_board_entities(&mut commands, &metrics, session.board_flipped(), AppState::Playing);
+    spawn_board_entities(
+        &mut commands,
+        &metrics,
+        session.board_flipped(),
+        AppState::Playing,
+    );
 }
 
 fn setup_board_review(
@@ -261,7 +269,10 @@ fn spawn_board_entities(
             coord_font.clone(),
             coord_color,
             Transform::from_xyz(left_x, row_y, 1.0),
-            CoordLabel { is_file: false, idx },
+            CoordLabel {
+                is_file: false,
+                idx,
+            },
             DespawnOnExit(scoped_state),
         ));
     }
@@ -313,10 +324,34 @@ fn sync_board_flip_playing(
     mut prev_flip: Local<Option<bool>>,
     metrics: Res<BoardMetrics>,
     mut session: ResMut<GameSession>,
-    mut base_q: Query<(&BaseSquare, &mut Transform), (Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
-    mut hl_q: Query<(&SquareHighlight, &mut Transform), (Without<BaseSquare>, Without<MoveDot>, Without<CoordLabel>)>,
-    mut dot_q: Query<(&MoveDot, &mut Transform), (Without<BaseSquare>, Without<SquareHighlight>, Without<CoordLabel>)>,
-    mut coord_q: Query<(&CoordLabel, &mut Text2d, &mut Transform), (Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>)>,
+    mut base_q: Query<
+        (&BaseSquare, &mut Transform),
+        (
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    mut hl_q: Query<
+        (&SquareHighlight, &mut Transform),
+        (Without<BaseSquare>, Without<MoveDot>, Without<CoordLabel>),
+    >,
+    mut dot_q: Query<
+        (&MoveDot, &mut Transform),
+        (
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<CoordLabel>,
+        ),
+    >,
+    mut coord_q: Query<
+        (&CoordLabel, &mut Text2d, &mut Transform),
+        (
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+        ),
+    >,
 ) {
     let flipped = session.board_flipped();
     if *prev_flip == Some(flipped) {
@@ -374,12 +409,68 @@ fn update_board_metrics_playing(
     windows: Query<&Window>,
     mut session: ResMut<GameSession>,
     mut metrics: ResMut<BoardMetrics>,
-    mut frame_q: Query<(&mut Sprite, &mut Transform), (With<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
-    mut trim_q: Query<(&mut Sprite, &mut Transform), (With<BoardTrim>, Without<BoardFrame>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
-    mut base_q: Query<(&BaseSquare, &mut Sprite, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
-    mut hl_q: Query<(&SquareHighlight, &mut Sprite, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<MoveDot>, Without<CoordLabel>)>,
-    mut dot_q: Query<(&MoveDot, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<CoordLabel>)>,
-    mut coord_q: Query<(&CoordLabel, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>)>,
+    mut frame_q: Query<
+        (&mut Sprite, &mut Transform),
+        (
+            With<BoardFrame>,
+            Without<BoardTrim>,
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    mut trim_q: Query<
+        (&mut Sprite, &mut Transform),
+        (
+            With<BoardTrim>,
+            Without<BoardFrame>,
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    mut base_q: Query<
+        (&BaseSquare, &mut Sprite, &mut Transform),
+        (
+            Without<BoardFrame>,
+            Without<BoardTrim>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    mut hl_q: Query<
+        (&SquareHighlight, &mut Sprite, &mut Transform),
+        (
+            Without<BoardFrame>,
+            Without<BoardTrim>,
+            Without<BaseSquare>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    mut dot_q: Query<
+        (&MoveDot, &mut Transform),
+        (
+            Without<BoardFrame>,
+            Without<BoardTrim>,
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<CoordLabel>,
+        ),
+    >,
+    mut coord_q: Query<
+        (&CoordLabel, &mut Transform),
+        (
+            Without<BoardFrame>,
+            Without<BoardTrim>,
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+        ),
+    >,
 ) {
     let Ok(win) = windows.single() else {
         return;
@@ -409,12 +500,68 @@ fn update_board_metrics_review(
     windows: Query<&Window>,
     mut review: ResMut<ReviewSession>,
     mut metrics: ResMut<BoardMetrics>,
-    mut frame_q: Query<(&mut Sprite, &mut Transform), (With<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
-    mut trim_q: Query<(&mut Sprite, &mut Transform), (With<BoardTrim>, Without<BoardFrame>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
-    mut base_q: Query<(&BaseSquare, &mut Sprite, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
-    mut hl_q: Query<(&SquareHighlight, &mut Sprite, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<MoveDot>, Without<CoordLabel>)>,
-    mut dot_q: Query<(&MoveDot, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<CoordLabel>)>,
-    mut coord_q: Query<(&CoordLabel, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>)>,
+    mut frame_q: Query<
+        (&mut Sprite, &mut Transform),
+        (
+            With<BoardFrame>,
+            Without<BoardTrim>,
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    mut trim_q: Query<
+        (&mut Sprite, &mut Transform),
+        (
+            With<BoardTrim>,
+            Without<BoardFrame>,
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    mut base_q: Query<
+        (&BaseSquare, &mut Sprite, &mut Transform),
+        (
+            Without<BoardFrame>,
+            Without<BoardTrim>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    mut hl_q: Query<
+        (&SquareHighlight, &mut Sprite, &mut Transform),
+        (
+            Without<BoardFrame>,
+            Without<BoardTrim>,
+            Without<BaseSquare>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    mut dot_q: Query<
+        (&MoveDot, &mut Transform),
+        (
+            Without<BoardFrame>,
+            Without<BoardTrim>,
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<CoordLabel>,
+        ),
+    >,
+    mut coord_q: Query<
+        (&CoordLabel, &mut Transform),
+        (
+            Without<BoardFrame>,
+            Without<BoardTrim>,
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+        ),
+    >,
 ) {
     let Ok(win) = windows.single() else {
         return;
@@ -449,12 +596,68 @@ fn metrics_changed(a: &BoardMetrics, b: &BoardMetrics) -> bool {
 fn apply_metrics_to_board(
     metrics: &BoardMetrics,
     flipped: bool,
-    frame_q: &mut Query<(&mut Sprite, &mut Transform), (With<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
-    trim_q: &mut Query<(&mut Sprite, &mut Transform), (With<BoardTrim>, Without<BoardFrame>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
-    base_q: &mut Query<(&BaseSquare, &mut Sprite, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<SquareHighlight>, Without<MoveDot>, Without<CoordLabel>)>,
-    hl_q: &mut Query<(&SquareHighlight, &mut Sprite, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<MoveDot>, Without<CoordLabel>)>,
-    dot_q: &mut Query<(&MoveDot, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<CoordLabel>)>,
-    coord_q: &mut Query<(&CoordLabel, &mut Transform), (Without<BoardFrame>, Without<BoardTrim>, Without<BaseSquare>, Without<SquareHighlight>, Without<MoveDot>)>,
+    frame_q: &mut Query<
+        (&mut Sprite, &mut Transform),
+        (
+            With<BoardFrame>,
+            Without<BoardTrim>,
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    trim_q: &mut Query<
+        (&mut Sprite, &mut Transform),
+        (
+            With<BoardTrim>,
+            Without<BoardFrame>,
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    base_q: &mut Query<
+        (&BaseSquare, &mut Sprite, &mut Transform),
+        (
+            Without<BoardFrame>,
+            Without<BoardTrim>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    hl_q: &mut Query<
+        (&SquareHighlight, &mut Sprite, &mut Transform),
+        (
+            Without<BoardFrame>,
+            Without<BoardTrim>,
+            Without<BaseSquare>,
+            Without<MoveDot>,
+            Without<CoordLabel>,
+        ),
+    >,
+    dot_q: &mut Query<
+        (&MoveDot, &mut Transform),
+        (
+            Without<BoardFrame>,
+            Without<BoardTrim>,
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<CoordLabel>,
+        ),
+    >,
+    coord_q: &mut Query<
+        (&CoordLabel, &mut Transform),
+        (
+            Without<BoardFrame>,
+            Without<BoardTrim>,
+            Without<BaseSquare>,
+            Without<SquareHighlight>,
+            Without<MoveDot>,
+        ),
+    >,
 ) {
     let tile = metrics.tile_size;
     let board_px = tile * 8.0;
@@ -542,15 +745,15 @@ fn handle_board_clicks(
                 session.hud_dirty = true;
                 return;
             }
-            if session.game.try_make_move(selected_sq, clicked_sq, None).is_ok() {
+            if session
+                .game
+                .try_make_move(selected_sq, clicked_sq, None)
+                .is_ok()
+            {
                 session.record_move_played(turn);
                 let status = session.game.status();
                 if let Some(last) = session.game.last_move() {
-                    sound_writer.write(sound_for_move(
-                        &last.san,
-                        last.captured.is_some(),
-                        &status,
-                    ));
+                    sound_writer.write(sound_for_move(&last.san, last.captured.is_some(), &status));
                 }
                 session.animate_last_move = true;
                 session.selected = None;
@@ -563,13 +766,14 @@ fn handle_board_clicks(
     }
 
     if let Some(piece) = session.game.piece_at(clicked_sq)
-        && piece.color == turn {
-            session.selected = Some(clicked_sq);
-            session.legal_targets = session.game.legal_target_squares_from(clicked_sq);
-            session.board_dirty = true;
-            session.hud_dirty = true;
-            return;
-        }
+        && piece.color == turn
+    {
+        session.selected = Some(clicked_sq);
+        session.legal_targets = session.game.legal_target_squares_from(clicked_sq);
+        session.board_dirty = true;
+        session.hud_dirty = true;
+        return;
+    }
 
     if session.selected.is_some() {
         session.selected = None;
@@ -612,27 +816,29 @@ fn sync_board_playing(
         let pos = square_world_pos(sq, flipped, &metrics);
         let base_size = tile * 0.88;
         if let Some((from_sq, to_sq)) = anim_pair
-            && sq == to_sq && from_sq != to_sq {
-                let start = square_world_pos(from_sq, flipped, &metrics);
-                commands.spawn((
-                    Sprite {
-                        image: sprites.get(faction, piece.role),
-                        custom_size: Some(Vec2::splat(base_size)),
-                        ..default()
-                    },
-                    Transform::from_xyz(start.x, start.y, 4.0),
-                    BoardPieceEntity,
-                    PieceSlideAnim {
-                        start,
-                        target: pos,
-                        elapsed: 0.0,
-                        duration: 0.14,
-                        base_size,
-                    },
-                    DespawnOnExit(AppState::Playing),
-                ));
-                continue;
-            }
+            && sq == to_sq
+            && from_sq != to_sq
+        {
+            let start = square_world_pos(from_sq, flipped, &metrics);
+            commands.spawn((
+                Sprite {
+                    image: sprites.get(faction, piece.role),
+                    custom_size: Some(Vec2::splat(base_size)),
+                    ..default()
+                },
+                Transform::from_xyz(start.x, start.y, 4.0),
+                BoardPieceEntity,
+                PieceSlideAnim {
+                    start,
+                    target: pos,
+                    elapsed: 0.0,
+                    duration: 0.14,
+                    base_size,
+                },
+                DespawnOnExit(AppState::Playing),
+            ));
+            continue;
+        }
         commands.spawn((
             Sprite {
                 image: sprites.get(faction, piece.role),
@@ -714,7 +920,10 @@ fn sync_board_review(
     let tile = metrics.tile_size;
     let flipped = review.flipped;
     let anim_pair = if should_animate {
-        review.history.get(review.current_ply).map(|r| (r.from, r.to))
+        review
+            .history
+            .get(review.current_ply)
+            .map(|r| (r.from, r.to))
     } else {
         None
     };
@@ -734,27 +943,29 @@ fn sync_board_review(
         let pos = square_world_pos(sq, flipped, &metrics);
         let base_size = tile * 0.88;
         if let Some((from_sq, to_sq)) = anim_pair
-            && sq == to_sq && from_sq != to_sq {
-                let start = square_world_pos(from_sq, flipped, &metrics);
-                commands.spawn((
-                    Sprite {
-                        image: sprites.get(faction, piece.role),
-                        custom_size: Some(Vec2::splat(base_size)),
-                        ..default()
-                    },
-                    Transform::from_xyz(start.x, start.y, 4.0),
-                    BoardPieceEntity,
-                    PieceSlideAnim {
-                        start,
-                        target: pos,
-                        elapsed: 0.0,
-                        duration: 0.14,
-                        base_size,
-                    },
-                    DespawnOnExit(AppState::Review),
-                ));
-                continue;
-            }
+            && sq == to_sq
+            && from_sq != to_sq
+        {
+            let start = square_world_pos(from_sq, flipped, &metrics);
+            commands.spawn((
+                Sprite {
+                    image: sprites.get(faction, piece.role),
+                    custom_size: Some(Vec2::splat(base_size)),
+                    ..default()
+                },
+                Transform::from_xyz(start.x, start.y, 4.0),
+                BoardPieceEntity,
+                PieceSlideAnim {
+                    start,
+                    target: pos,
+                    elapsed: 0.0,
+                    duration: 0.14,
+                    base_size,
+                },
+                DespawnOnExit(AppState::Review),
+            ));
+            continue;
+        }
         commands.spawn((
             Sprite {
                 image: sprites.get(faction, piece.role),
@@ -840,10 +1051,42 @@ fn sync_eval_bar_playing(
     metrics: Res<BoardMetrics>,
     session: Res<GameSession>,
     mut anim: ResMut<EvalBarAnim>,
-    frame_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>, Without<EvalBarScore>)>,
-    bg_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarBg>, Without<EvalBarFrame>, Without<EvalBarFill>, Without<EvalBarScore>)>,
-    fill_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarFill>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarScore>)>,
-    score_q: Query<(&mut Text2d, &mut TextColor, &mut Transform, &mut Visibility), (With<EvalBarScore>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
+    frame_q: Query<
+        (&mut Sprite, &mut Transform, &mut Visibility),
+        (
+            With<EvalBarFrame>,
+            Without<EvalBarBg>,
+            Without<EvalBarFill>,
+            Without<EvalBarScore>,
+        ),
+    >,
+    bg_q: Query<
+        (&mut Sprite, &mut Transform, &mut Visibility),
+        (
+            With<EvalBarBg>,
+            Without<EvalBarFrame>,
+            Without<EvalBarFill>,
+            Without<EvalBarScore>,
+        ),
+    >,
+    fill_q: Query<
+        (&mut Sprite, &mut Transform, &mut Visibility),
+        (
+            With<EvalBarFill>,
+            Without<EvalBarFrame>,
+            Without<EvalBarBg>,
+            Without<EvalBarScore>,
+        ),
+    >,
+    score_q: Query<
+        (&mut Text2d, &mut TextColor, &mut Transform, &mut Visibility),
+        (
+            With<EvalBarScore>,
+            Without<EvalBarFrame>,
+            Without<EvalBarBg>,
+            Without<EvalBarFill>,
+        ),
+    >,
 ) {
     let visible = session.game.rule_profile().shows_live_eval();
     update_eval_bar_visuals(
@@ -865,10 +1108,42 @@ fn sync_eval_bar_review(
     metrics: Res<BoardMetrics>,
     review: Res<ReviewSession>,
     mut anim: ResMut<EvalBarAnim>,
-    frame_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>, Without<EvalBarScore>)>,
-    bg_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarBg>, Without<EvalBarFrame>, Without<EvalBarFill>, Without<EvalBarScore>)>,
-    fill_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarFill>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarScore>)>,
-    score_q: Query<(&mut Text2d, &mut TextColor, &mut Transform, &mut Visibility), (With<EvalBarScore>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
+    frame_q: Query<
+        (&mut Sprite, &mut Transform, &mut Visibility),
+        (
+            With<EvalBarFrame>,
+            Without<EvalBarBg>,
+            Without<EvalBarFill>,
+            Without<EvalBarScore>,
+        ),
+    >,
+    bg_q: Query<
+        (&mut Sprite, &mut Transform, &mut Visibility),
+        (
+            With<EvalBarBg>,
+            Without<EvalBarFrame>,
+            Without<EvalBarFill>,
+            Without<EvalBarScore>,
+        ),
+    >,
+    fill_q: Query<
+        (&mut Sprite, &mut Transform, &mut Visibility),
+        (
+            With<EvalBarFill>,
+            Without<EvalBarFrame>,
+            Without<EvalBarBg>,
+            Without<EvalBarScore>,
+        ),
+    >,
+    score_q: Query<
+        (&mut Text2d, &mut TextColor, &mut Transform, &mut Visibility),
+        (
+            With<EvalBarScore>,
+            Without<EvalBarFrame>,
+            Without<EvalBarBg>,
+            Without<EvalBarFill>,
+        ),
+    >,
 ) {
     let white_cp = review
         .report
@@ -902,10 +1177,42 @@ fn update_eval_bar_visuals(
     flipped: bool,
     visible: bool,
     anim: &mut EvalBarAnim,
-    mut frame_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>, Without<EvalBarScore>)>,
-    mut bg_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarBg>, Without<EvalBarFrame>, Without<EvalBarFill>, Without<EvalBarScore>)>,
-    mut fill_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<EvalBarFill>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarScore>)>,
-    mut score_q: Query<(&mut Text2d, &mut TextColor, &mut Transform, &mut Visibility), (With<EvalBarScore>, Without<EvalBarFrame>, Without<EvalBarBg>, Without<EvalBarFill>)>,
+    mut frame_q: Query<
+        (&mut Sprite, &mut Transform, &mut Visibility),
+        (
+            With<EvalBarFrame>,
+            Without<EvalBarBg>,
+            Without<EvalBarFill>,
+            Without<EvalBarScore>,
+        ),
+    >,
+    mut bg_q: Query<
+        (&mut Sprite, &mut Transform, &mut Visibility),
+        (
+            With<EvalBarBg>,
+            Without<EvalBarFrame>,
+            Without<EvalBarFill>,
+            Without<EvalBarScore>,
+        ),
+    >,
+    mut fill_q: Query<
+        (&mut Sprite, &mut Transform, &mut Visibility),
+        (
+            With<EvalBarFill>,
+            Without<EvalBarFrame>,
+            Without<EvalBarBg>,
+            Without<EvalBarScore>,
+        ),
+    >,
+    mut score_q: Query<
+        (&mut Text2d, &mut TextColor, &mut Transform, &mut Visibility),
+        (
+            With<EvalBarScore>,
+            Without<EvalBarFrame>,
+            Without<EvalBarBg>,
+            Without<EvalBarFill>,
+        ),
+    >,
 ) {
     let vis = if visible {
         Visibility::Inherited

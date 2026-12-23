@@ -184,7 +184,11 @@ impl BoardMetrics {
         } else {
             (win_w * 0.27).clamp(320.0, 410.0)
         };
-        let sidebar_reserved = if sidebar_collapsed { 0.0 } else { sidebar_width + 36.0 };
+        let sidebar_reserved = if sidebar_collapsed {
+            0.0
+        } else {
+            sidebar_width + 36.0
+        };
         let eval_reserved = 42.0;
         let avail_w = (win_w - sidebar_reserved - eval_reserved - 84.0).max(240.0);
         let avail_h = (win_h - 84.0).max(240.0);
@@ -279,7 +283,10 @@ impl GameSession {
     /// Deshace el último turno humano (1 ply en local, hasta 2 plies vs IA)
     /// restaurando ambos relojes sin duplicar incrementos. Bloqueado en partidas cerradas o modo Competitivo.
     pub fn undo_last_human_turn(&mut self) -> bool {
-        if self.ai_thinking || self.game.status().is_over() || !self.game.rule_profile().allows_undo() {
+        if self.ai_thinking
+            || self.game.status().is_over()
+            || !self.game.rule_profile().allows_undo()
+        {
             return false;
         }
         let mut undone = false;
@@ -298,10 +305,12 @@ impl GameSession {
                         self.clock_history.pop();
                     }
                     undone = true;
-                    if self.game.turn() != human_color && self.game.undo()
-                        && self.clock_history.len() > 1 {
-                            self.clock_history.pop();
-                        }
+                    if self.game.turn() != human_color
+                        && self.game.undo()
+                        && self.clock_history.len() > 1
+                    {
+                        self.clock_history.pop();
+                    }
                 }
             }
         }
@@ -478,13 +487,19 @@ mod tests {
 
         // Humano gasta 6s y mueve e4 (+2s -> 176.0)
         session.white_time_secs -= 6.0;
-        session.game.try_make_move(Square::E2, Square::E4, None).unwrap();
+        session
+            .game
+            .try_make_move(Square::E2, Square::E4, None)
+            .unwrap();
         session.record_move_played(Color::White);
         assert!((session.white_time_secs - 176.0).abs() < 0.01);
 
         // IA gasta 4s y mueve e5 (+2s -> 178.0)
         session.black_time_secs -= 4.0;
-        session.game.try_make_move(Square::E7, Square::E5, None).unwrap();
+        session
+            .game
+            .try_make_move(Square::E7, Square::E5, None)
+            .unwrap();
         session.record_move_played(Color::Black);
         assert!((session.black_time_secs - 178.0).abs() < 0.01);
 
@@ -502,10 +517,16 @@ mod tests {
         };
         let mut local = GameSession::from_config(&cfg2);
         local.white_time_secs -= 10.0;
-        local.game.try_make_move(Square::D2, Square::D4, None).unwrap();
+        local
+            .game
+            .try_make_move(Square::D2, Square::D4, None)
+            .unwrap();
         local.record_move_played(Color::White);
         local.black_time_secs -= 7.0;
-        local.game.try_make_move(Square::D7, Square::D5, None).unwrap();
+        local
+            .game
+            .try_make_move(Square::D7, Square::D5, None)
+            .unwrap();
         local.record_move_played(Color::Black);
 
         assert!(local.undo_last_human_turn());
@@ -524,7 +545,9 @@ mod tests {
         assert!(!comp.game.rule_profile().shows_live_eval());
         assert!(comp.game.rule_profile().clock_starts_immediately());
         assert!(comp.game.rule_profile().clock_runs_during_promotion());
-        comp.game.try_make_move(Square::E2, Square::E4, None).unwrap();
+        comp.game
+            .try_make_move(Square::E2, Square::E4, None)
+            .unwrap();
         comp.record_move_played(Color::White);
         assert!(!comp.undo_last_human_turn());
 
@@ -534,7 +557,10 @@ mod tests {
             ..Default::default()
         };
         let mut casual = GameSession::from_config(&cfg_casual);
-        casual.game.try_make_move(Square::E2, Square::E4, None).unwrap();
+        casual
+            .game
+            .try_make_move(Square::E2, Square::E4, None)
+            .unwrap();
         casual.record_move_played(Color::White);
         casual.white_time_secs = 0.0;
         casual.game.flag_timeout(Color::White);

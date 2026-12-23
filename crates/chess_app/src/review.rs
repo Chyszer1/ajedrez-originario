@@ -4,9 +4,7 @@ use bevy::prelude::*;
 use bevy::tasks::futures_lite::future::{block_on, poll_once};
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy::window::{MonitorSelection, WindowMode};
-use chess_core::{
-    Color as ChessColor, GameReviewReport, MoveQuality, analyze_game_history,
-};
+use chess_core::{Color as ChessColor, GameReviewReport, MoveQuality, analyze_game_history};
 
 use crate::local_ai::{
     AnalyzerKind, LocalAiRegistry, detect_local_ai_snapshot, explain_move_with_local_ai,
@@ -29,14 +27,8 @@ impl Plugin for ReviewPlugin {
                     trigger_ai_rescan_on_enter,
                 ),
             )
-            .add_systems(
-                OnExit(AppState::Review),
-                cleanup_review_resources,
-            )
-            .add_systems(
-                Update,
-                poll_startup_ai_probe,
-            )
+            .add_systems(OnExit(AppState::Review), cleanup_review_resources)
+            .add_systems(Update, poll_startup_ai_probe)
             .add_systems(
                 Update,
                 (
@@ -265,10 +257,11 @@ fn trigger_and_poll_move_explain(
                         .entries
                         .insert((ply, key), (expl.clone(), used.clone()));
                     if let Some(ref mut report) = review.report
-                        && let Some(mv) = report.moves.get_mut(ply) {
-                            mv.explanation = expl;
-                            mv.analyzer_used = used;
-                        }
+                        && let Some(mv) = report.moves.get_mut(ply)
+                    {
+                        mv.explanation = expl;
+                        mv.analyzer_used = used;
+                    }
                     review.last_ai_error = None;
                 }
                 Err(err) => {
@@ -309,8 +302,8 @@ fn trigger_and_poll_move_explain(
             }
             (ply, None, changed)
         } else {
-            let need_ai = matches!(active, AnalyzerKind::Ollama(_) | AnalyzerKind::LmStudio(_))
-                && !has_err;
+            let need_ai =
+                matches!(active, AnalyzerKind::Ollama(_) | AnalyzerKind::LmStudio(_)) && !has_err;
             let fact = if need_ai {
                 Some(report.moves[ply].clone())
             } else {
@@ -586,20 +579,18 @@ fn setup_review_screen(
                 .with_children(|nav| {
                     spawn_mini_btn(nav, ReviewAction::FirstMove, "<<");
                     spawn_mini_btn(nav, ReviewAction::PrevMove, "<");
-                    nav.spawn((
-                        Node {
-                            flex_grow: 1.0,
-                            justify_content: JustifyContent::Center,
-                            ..default()
-                        },
-                    ))
-                    .with_child((
-                        Text::new("Jugada 0 / 0"),
-                        ui_font(13.0),
-                        TextLayout::justify(Justify::Center),
-                        TextColor(Color::srgb(0.94, 0.86, 0.72)),
-                        ReviewPlyStatusText,
-                    ));
+                    nav.spawn((Node {
+                        flex_grow: 1.0,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },))
+                        .with_child((
+                            Text::new("Jugada 0 / 0"),
+                            ui_font(13.0),
+                            TextLayout::justify(Justify::Center),
+                            TextColor(Color::srgb(0.94, 0.86, 0.72)),
+                            ReviewPlyStatusText,
+                        ));
                     spawn_mini_btn(nav, ReviewAction::NextMove, ">");
                     spawn_mini_btn(nav, ReviewAction::LastMove, ">>");
                 });
@@ -721,7 +712,12 @@ fn setup_review_screen(
                     ..default()
                 })
                 .with_children(|footer| {
-                    spawn_footer_btn(footer, ReviewAction::ToggleFullscreen, "Pantalla (F11)", false);
+                    spawn_footer_btn(
+                        footer,
+                        ReviewAction::ToggleFullscreen,
+                        "Pantalla (F11)",
+                        false,
+                    );
                     spawn_footer_btn(footer, ReviewAction::BackToMenu, "Volver al Menú", true);
                 });
         });
@@ -880,11 +876,12 @@ fn on_review_click(
         }
         ReviewAction::StartOllama => {
             if let Some(ref exe) = registry.ollama_exe
-                && spawn_ollama_serve(exe) {
-                    cache.ollama_boot_timer = Some(1.8);
-                    review.last_ai_error = None;
-                    review.ui_dirty = true;
-                }
+                && spawn_ollama_serve(exe)
+            {
+                cache.ollama_boot_timer = Some(1.8);
+                review.last_ai_error = None;
+                review.ui_dirty = true;
+            }
         }
         ReviewAction::ReexplainMove => {
             let active = registry.resolve_active();
@@ -1014,7 +1011,11 @@ fn sync_review_overview(
             let end = (start + 12).min(rep.moves.len());
             let mut lines = Vec::new();
             for (idx, mv) in rep.moves.iter().enumerate().take(end).skip(start) {
-                let prefix = if idx == review.current_ply { "▶ " } else { "  " };
+                let prefix = if idx == review.current_ply {
+                    "▶ "
+                } else {
+                    "  "
+                };
                 let side = match mv.mover {
                     ChessColor::White => format!("{}.", mv.move_number),
                     ChessColor::Black => format!("{}...", mv.move_number),
@@ -1116,9 +1117,8 @@ fn sync_review_move_card(
     if let Ok(mut txt) = texts.p4().single_mut() {
         if show_alt {
             if let Some(ref best) = mv.best_move_san {
-                txt.0 = format!(
-                    "Mejor jugada sugerida: {best}  (resaltada en turquesa en el tablero)"
-                );
+                txt.0 =
+                    format!("Mejor jugada sugerida: {best}  (resaltada en turquesa en el tablero)");
             }
         } else {
             txt.0 = String::new();

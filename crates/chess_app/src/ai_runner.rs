@@ -105,22 +105,23 @@ fn poll_ai_task(
             session.ai_thinking = false;
 
             if session.is_ai_turn()
-                && let Some(mv) = result {
-                    if session.game.apply_legal_move(mv).is_ok() {
-                        let status = session.game.status();
-                        if let Some(last) = session.game.last_move().cloned() {
-                            session.record_move_played(last.mover_color);
-                            sound_writer.write(sound_for_move(
-                                &last.san,
-                                last.captured.is_some(),
-                                &status,
-                            ));
-                        }
-                        session.animate_last_move = true;
+                && let Some(mv) = result
+            {
+                if session.game.apply_legal_move(mv).is_ok() {
+                    let status = session.game.status();
+                    if let Some(last) = session.game.last_move().cloned() {
+                        session.record_move_played(last.mover_color);
+                        sound_writer.write(sound_for_move(
+                            &last.san,
+                            last.captured.is_some(),
+                            &status,
+                        ));
                     }
-                    session.selected = None;
-                    session.legal_targets.clear();
+                    session.animate_last_move = true;
                 }
+                session.selected = None;
+                session.legal_targets.clear();
+            }
             session.board_dirty = true;
             session.hud_dirty = true;
         }
@@ -194,7 +195,10 @@ mod tests {
         let mut session = GameSession::from_config(&cfg);
 
         // 1. Jugar e4 (ply 1)
-        session.game.try_make_move(Square::E2, Square::E4, None).unwrap();
+        session
+            .game
+            .try_make_move(Square::E2, Square::E4, None)
+            .unwrap();
         session.record_move_played(Color::White);
         let e4_rev = session.game_revision;
         let e4_ply = session.game.history().len();
@@ -202,7 +206,10 @@ mod tests {
 
         // 2. Deshacer y jugar d4 (también ply 1, distinta revisión)
         assert!(session.undo_last_human_turn());
-        session.game.try_make_move(Square::D2, Square::D4, None).unwrap();
+        session
+            .game
+            .try_make_move(Square::D2, Square::D4, None)
+            .unwrap();
         session.record_move_played(Color::White);
         assert_eq!(session.game.history().len(), 1);
 

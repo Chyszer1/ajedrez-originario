@@ -1,9 +1,9 @@
-use std::collections::HashMap;
 use shakmaty::{
     Chess, Color, File, KnownOutcome, Move, Outcome, Piece, Position, Role, Square,
     fen::Fen,
     san::{San, SanPlus, Suffix},
 };
+use std::collections::HashMap;
 
 use crate::ai::move_to_uci;
 use crate::bots::BotId;
@@ -147,10 +147,7 @@ impl TimeControlPreset {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameMode {
     LocalTwoPlayer,
-    VsAi {
-        human_color: Color,
-        bot_id: BotId,
-    },
+    VsAi { human_color: Color, bot_id: BotId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -323,9 +320,7 @@ impl ChessGame {
             .position
             .legal_moves()
             .into_iter()
-            .filter(|m| {
-                m.from() == Some(from) && (display_to_square(m) == to || m.to() == to)
-            })
+            .filter(|m| m.from() == Some(from) && (display_to_square(m) == to || m.to() == to))
             .collect();
 
         if candidates.is_empty() {
@@ -400,13 +395,14 @@ impl ChessGame {
         }
         self.history.pop();
         if let Some(removed) = self.snapshots.pop()
-            && let Some(count) = self.repetition_counts.get_mut(&removed.repetition_key) {
-                if *count > 1 {
-                    *count -= 1;
-                } else {
-                    self.repetition_counts.remove(&removed.repetition_key);
-                }
+            && let Some(count) = self.repetition_counts.get_mut(&removed.repetition_key)
+        {
+            if *count > 1 {
+                *count -= 1;
+            } else {
+                self.repetition_counts.remove(&removed.repetition_key);
             }
+        }
         if let Some(prev) = self.snapshots.last() {
             self.position = prev.position.clone();
             true
@@ -577,12 +573,24 @@ impl ChessGame {
         time_control: Option<TimeControlPreset>,
     ) -> String {
         let result = match self.status() {
-            GameStatus::Checkmate { winner: Color::White }
-            | GameStatus::Timeout { winner: Color::White }
-            | GameStatus::Resigned { winner: Color::White } => "1-0",
-            GameStatus::Checkmate { winner: Color::Black }
-            | GameStatus::Timeout { winner: Color::Black }
-            | GameStatus::Resigned { winner: Color::Black } => "0-1",
+            GameStatus::Checkmate {
+                winner: Color::White,
+            }
+            | GameStatus::Timeout {
+                winner: Color::White,
+            }
+            | GameStatus::Resigned {
+                winner: Color::White,
+            } => "1-0",
+            GameStatus::Checkmate {
+                winner: Color::Black,
+            }
+            | GameStatus::Timeout {
+                winner: Color::Black,
+            }
+            | GameStatus::Resigned {
+                winner: Color::Black,
+            } => "0-1",
             GameStatus::Stalemate
             | GameStatus::DrawInsufficientMaterial
             | GameStatus::DrawTimeoutInsufficientMaterial
@@ -634,7 +642,10 @@ impl ChessGame {
 
     fn captured_piece_for_move(&self, mv: &Move, mover: Color) -> Option<Piece> {
         match mv {
-            Move::Normal { capture: Some(role), .. } => Some(Piece {
+            Move::Normal {
+                capture: Some(role),
+                ..
+            } => Some(Piece {
                 color: !mover,
                 role: *role,
             }),
@@ -857,9 +868,17 @@ mod tests {
     #[test]
     fn san_suffix_distinguishes_normal_check_and_mate() {
         let mut game = ChessGame::new();
-        let r1 = game.try_make_move(Square::E2, Square::E4, None).unwrap().san.clone();
+        let r1 = game
+            .try_make_move(Square::E2, Square::E4, None)
+            .unwrap()
+            .san
+            .clone();
         let _ = game.try_make_move(Square::F7, Square::F6, None).unwrap();
-        let r3 = game.try_make_move(Square::D1, Square::H5, None).unwrap().san.clone();
+        let r3 = game
+            .try_make_move(Square::D1, Square::H5, None)
+            .unwrap()
+            .san
+            .clone();
         assert_eq!(r1, "e4");
         assert_eq!(r3, "Qh5+");
     }
@@ -879,7 +898,10 @@ mod tests {
             "Un rey solo nunca puede ganar por tiempo (FIDE Art. 6.9)"
         );
         assert!(game.status().is_over());
-        assert!(!game.undo(), "No debe reanudar una partida ya cerrada por tiempo");
+        assert!(
+            !game.undo(),
+            "No debe reanudar una partida ya cerrada por tiempo"
+        );
     }
 
     #[test]
@@ -909,7 +931,9 @@ mod tests {
         let mut stale = ChessGame::from_position(pos);
         stale.try_make_move(Square::F7, Square::G7, None).ok();
         let fen2: Fen = "7k/5Q2/8/8/8/8/8/4K3 w - - 0 1".parse().unwrap();
-        let pos2: Chess = fen2.into_position(shakmaty::CastlingMode::Standard).unwrap();
+        let pos2: Chess = fen2
+            .into_position(shakmaty::CastlingMode::Standard)
+            .unwrap();
         let mut stale2 = ChessGame::from_position(pos2);
         stale2.try_make_move(Square::F7, Square::G6, None).unwrap();
         assert_eq!(stale2.status(), GameStatus::Stalemate);
@@ -947,7 +971,10 @@ mod tests {
         cycle(&mut comp);
         cycle(&mut comp);
         assert_eq!(comp.status(), GameStatus::InProgress);
-        assert_eq!(comp.can_claim_draw(), Some(DrawClaimReason::ThreefoldRepetition));
+        assert_eq!(
+            comp.can_claim_draw(),
+            Some(DrawClaimReason::ThreefoldRepetition)
+        );
 
         // 4ª repetición sigue viva hasta la 5ª (automática)
         cycle(&mut comp);
@@ -961,7 +988,8 @@ mod tests {
         planned.try_make_move(Square::G1, Square::F3, None).unwrap();
         planned.try_make_move(Square::G8, Square::F6, None).unwrap();
         planned.try_make_move(Square::F3, Square::G1, None).unwrap();
-        let last_knight = planned.legal_moves_from(Square::F6)
+        let last_knight = planned
+            .legal_moves_from(Square::F6)
             .into_iter()
             .find(|m| m.to() == Square::G8)
             .unwrap();
@@ -976,7 +1004,9 @@ mod tests {
 
         // 3. Prioridad absoluta del jaque mate sobre regla de 50 jugadas (halfmoves == 100 al dar mate)
         let mate_fen: Fen = "6k1/4Q3/6K1/8/8/8/8/8 w - - 99 70".parse().unwrap();
-        let mate_pos: Chess = mate_fen.into_position(shakmaty::CastlingMode::Standard).unwrap();
+        let mate_pos: Chess = mate_fen
+            .into_position(shakmaty::CastlingMode::Standard)
+            .unwrap();
         let mut gmate = ChessGame::from_position_with_profile(mate_pos, GameRuleProfile::Casual);
         gmate.try_make_move(Square::E7, Square::G7, None).unwrap();
         assert_eq!(
@@ -988,8 +1018,11 @@ mod tests {
 
         // 4. Regla de 75 jugadas automática en Competitivo
         let hm149_fen: Fen = "4k3/8/8/8/8/8/8/4K2R w - - 149 90".parse().unwrap();
-        let hm149_pos: Chess = hm149_fen.into_position(shakmaty::CastlingMode::Standard).unwrap();
-        let mut g75 = ChessGame::from_position_with_profile(hm149_pos, GameRuleProfile::Competitivo);
+        let hm149_pos: Chess = hm149_fen
+            .into_position(shakmaty::CastlingMode::Standard)
+            .unwrap();
+        let mut g75 =
+            ChessGame::from_position_with_profile(hm149_pos, GameRuleProfile::Competitivo);
         g75.try_make_move(Square::H1, Square::G1, None).unwrap();
         assert_eq!(g75.status(), GameStatus::DrawSeventyFiveMove);
     }
