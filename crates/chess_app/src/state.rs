@@ -433,7 +433,10 @@ impl GameSession {
     }
 
     /// Ejecuta una sola vez la jugada prevista pendiente de reclamación FIDE (reclamando tablas o jugando normal).
-    pub fn resolve_pending_draw_claim(&mut self, claim_draw: bool) -> Option<(String, bool, GameStatus)> {
+    pub fn resolve_pending_draw_claim(
+        &mut self,
+        claim_draw: bool,
+    ) -> Option<(String, bool, GameStatus)> {
         let (from, to, promo, _) = self.pending_draw_claim.take()?;
         let mover = self.game.turn();
         let mv = self.game.find_legal_move(from, to, promo)?;

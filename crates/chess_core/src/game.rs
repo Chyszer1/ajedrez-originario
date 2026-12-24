@@ -1510,8 +1510,7 @@ mod tests {
                 .is_err()
         );
         assert!(
-            ChessGame::from_pgn_or_fen("1. f3 e5 2. g4 Qh4# 1-0", GameRuleProfile::Casual)
-                .is_err()
+            ChessGame::from_pgn_or_fen("1. f3 e5 2. g4 Qh4# 1-0", GameRuleProfile::Casual).is_err()
         );
         assert!(
             ChessGame::from_pgn_or_fen(
@@ -1580,7 +1579,8 @@ mod tests {
         assert_eq!(perft(&start, 4), 197_281);
 
         // 2. Posición 2 ("Kiwipete"): enroques, clavadas, promociones y capturas
-        let kiwipete = parse_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        let kiwipete =
+            parse_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
         assert_eq!(perft(&kiwipete, 1), 48);
         assert_eq!(perft(&kiwipete, 2), 2_039);
         assert_eq!(perft(&kiwipete, 3), 97_862);

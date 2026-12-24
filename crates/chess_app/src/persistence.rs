@@ -796,7 +796,11 @@ fn flush_active_game_on_exit(
     let Some(session) = session else {
         return;
     };
-    persist_session_snapshot_impl(&session, &mut persistence, !session.game.history().is_empty());
+    persist_session_snapshot_impl(
+        &session,
+        &mut persistence,
+        !session.game.history().is_empty(),
+    );
 }
 
 fn flush_active_game_on_app_exit(
@@ -826,7 +830,12 @@ pub fn format_diagnostics_report(
         .active_game
         .as_ref()
         .map(|s| s.updated_at_unix)
-        .or_else(|| persistence.history.first().map(|h| h.snapshot.updated_at_unix));
+        .or_else(|| {
+            persistence
+                .history
+                .first()
+                .map(|h| h.snapshot.updated_at_unix)
+        });
     let last_save_txt = match last_save {
         Some(ts) => format!("unix:{ts}"),
         None => "sin_guardado".to_string(),
@@ -888,9 +897,9 @@ fn parse_terminal_status(result: &str, reason_id: &str) -> Option<GameStatus> {
             winner: ChessColor::Black,
         }),
         ("1/2-1/2", "timeout_insufficient") => Some(GameStatus::DrawTimeoutInsufficientMaterial),
-        ("1/2-1/2", "draw_claim_threefold") => {
-            Some(GameStatus::DrawByClaim(DrawClaimReason::ThreefoldRepetition))
-        }
+        ("1/2-1/2", "draw_claim_threefold") => Some(GameStatus::DrawByClaim(
+            DrawClaimReason::ThreefoldRepetition,
+        )),
         ("1/2-1/2", "draw_claim_fifty") => {
             Some(GameStatus::DrawByClaim(DrawClaimReason::FiftyMoveRule))
         }
@@ -1137,7 +1146,10 @@ mod tests {
 
         // Rendición recargada conserva Resigned tras reiniciar
         let mut s_resign = GameSession::from_config(&cfg);
-        s_resign.game.try_make_move(Square::E2, Square::E4, None).unwrap();
+        s_resign
+            .game
+            .try_make_move(Square::E2, Square::E4, None)
+            .unwrap();
         s_resign.record_move_played(ChessColor::White);
         s_resign.game.resign(ChessColor::White);
         let snap_r = SavedGameSnapshot::from_session(&s_resign);
@@ -1164,7 +1176,9 @@ mod tests {
 
         // Tiempo agotado y tablas reclamadas conservan su estado al recargar
         let mut s_to = GameSession::from_config(&cfg);
-        s_to.game.try_make_move(Square::E2, Square::E4, None).unwrap();
+        s_to.game
+            .try_make_move(Square::E2, Square::E4, None)
+            .unwrap();
         s_to.record_move_played(ChessColor::White);
         s_to.game.flag_timeout(ChessColor::Black);
         let snap_to = SavedGameSnapshot::from_session(&s_to);
@@ -1277,7 +1291,10 @@ mod tests {
         assert!(items[0].favorite);
         // Sin motivo registrado en v1 se preserva Unknown sin inventar abandono
         let restored = items[0].snapshot.to_session().unwrap();
-        assert_eq!(restored.game.termination_reason(), TerminationReason::Unknown);
+        assert_eq!(
+            restored.game.termination_reason(),
+            TerminationReason::Unknown
+        );
 
         // Restaurar respaldo .v1.bak preserva el esquema y datos originales v1
         fs::copy(&v1_bak, &db).unwrap();
@@ -1303,8 +1320,7 @@ mod tests {
             s.game.resign(ChessColor::White);
             let mut snap = SavedGameSnapshot::from_session(&s);
             snap.updated_at_unix = 1_000 + idx as u64;
-            let row_id =
-                save_finished_game_db(&db, &snap, &format!("Partida #{idx:02}")).unwrap();
+            let row_id = save_finished_game_db(&db, &snap, &format!("Partida #{idx:02}")).unwrap();
             if idx == 3 {
                 toggle_favorite_db(&db, row_id).unwrap();
             }

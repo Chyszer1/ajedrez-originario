@@ -1407,7 +1407,11 @@ fn sync_hud_layout_and_turn(
                 }
                 GameStatus::DeclaredWin { winner } => {
                     let wf = session.faction_for(winner);
-                    format!("Fin ({}): Ganó {}", session.game.status().pgn_result_str(), wf.display_name())
+                    format!(
+                        "Fin ({}): Ganó {}",
+                        session.game.status().pgn_result_str(),
+                        wf.display_name()
+                    )
                 }
                 GameStatus::Stalemate
                 | GameStatus::DrawInsufficientMaterial
@@ -1583,7 +1587,9 @@ fn sync_hud_factions_and_captures(
                     status.pgn_result_str()
                 )
             }
-            GameStatus::DeclaredDraw => "Tablas declaradas (1/2-1/2).\nMotivo desconocido.".to_string(),
+            GameStatus::DeclaredDraw => {
+                "Tablas declaradas (1/2-1/2).\nMotivo desconocido.".to_string()
+            }
             GameStatus::Stalemate => "Tablas por rey ahogado.".to_string(),
             GameStatus::DrawInsufficientMaterial => "Tablas por material insuficiente.".to_string(),
             GameStatus::DrawTimeoutInsufficientMaterial => {
