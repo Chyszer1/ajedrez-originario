@@ -151,6 +151,91 @@ pub enum GameMode {
     VsAi { human_color: Color, bot_id: BotId },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredResult {
+    WhiteWins,
+    BlackWins,
+    Draw,
+    Ongoing,
+}
+
+impl DeclaredResult {
+    pub fn from_pgn_token(tok: &str) -> Option<Self> {
+        match tok.trim() {
+            "1-0" => Some(Self::WhiteWins),
+            "0-1" => Some(Self::BlackWins),
+            "1/2-1/2" => Some(Self::Draw),
+            "*" => Some(Self::Ongoing),
+            _ => None,
+        }
+    }
+
+    pub fn as_pgn_str(self) -> &'static str {
+        match self {
+            Self::WhiteWins => "1-0",
+            Self::BlackWins => "0-1",
+            Self::Draw => "1/2-1/2",
+            Self::Ongoing => "*",
+        }
+    }
+
+    pub fn from_status(status: &GameStatus) -> Self {
+        match status {
+            GameStatus::Checkmate {
+                winner: Color::White,
+            }
+            | GameStatus::Timeout {
+                winner: Color::White,
+            }
+            | GameStatus::Resigned {
+                winner: Color::White,
+            }
+            | GameStatus::DeclaredWin {
+                winner: Color::White,
+            } => Self::WhiteWins,
+            GameStatus::Checkmate {
+                winner: Color::Black,
+            }
+            | GameStatus::Timeout {
+                winner: Color::Black,
+            }
+            | GameStatus::Resigned {
+                winner: Color::Black,
+            }
+            | GameStatus::DeclaredWin {
+                winner: Color::Black,
+            } => Self::BlackWins,
+            GameStatus::Stalemate
+            | GameStatus::DrawInsufficientMaterial
+            | GameStatus::DrawTimeoutInsufficientMaterial
+            | GameStatus::DrawFiftyMove
+            | GameStatus::DrawSeventyFiveMove
+            | GameStatus::DrawThreefoldRepetition
+            | GameStatus::DrawFivefoldRepetition
+            | GameStatus::DrawByClaim(_)
+            | GameStatus::DeclaredDraw => Self::Draw,
+            GameStatus::InProgress | GameStatus::Check(_) => Self::Ongoing,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminationReason {
+    Ongoing,
+    Checkmate,
+    Timeout,
+    Resignation,
+    Stalemate,
+    InsufficientMaterial,
+    TimeoutInsufficientMaterial,
+    FiftyMoveRule,
+    SeventyFiveMoveRule,
+    ThreefoldRepetition,
+    FivefoldRepetition,
+    DrawByClaim(DrawClaimReason),
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GameStatus {
     InProgress,
@@ -158,6 +243,7 @@ pub enum GameStatus {
     Checkmate { winner: Color },
     Timeout { winner: Color },
     Resigned { winner: Color },
+    DeclaredWin { winner: Color },
     Stalemate,
     DrawInsufficientMaterial,
     DrawTimeoutInsufficientMaterial,
@@ -166,6 +252,7 @@ pub enum GameStatus {
     DrawThreefoldRepetition,
     DrawFivefoldRepetition,
     DrawByClaim(DrawClaimReason),
+    DeclaredDraw,
 }
 
 impl GameStatus {
@@ -175,6 +262,7 @@ impl GameStatus {
             GameStatus::Checkmate { .. }
                 | GameStatus::Timeout { .. }
                 | GameStatus::Resigned { .. }
+                | GameStatus::DeclaredWin { .. }
                 | GameStatus::Stalemate
                 | GameStatus::DrawInsufficientMaterial
                 | GameStatus::DrawTimeoutInsufficientMaterial
@@ -183,7 +271,32 @@ impl GameStatus {
                 | GameStatus::DrawThreefoldRepetition
                 | GameStatus::DrawFivefoldRepetition
                 | GameStatus::DrawByClaim(_)
+                | GameStatus::DeclaredDraw
         )
+    }
+
+    pub fn pgn_result_str(&self) -> &'static str {
+        DeclaredResult::from_status(self).as_pgn_str()
+    }
+
+    pub fn termination_reason(&self) -> TerminationReason {
+        match self {
+            GameStatus::InProgress | GameStatus::Check(_) => TerminationReason::Ongoing,
+            GameStatus::Checkmate { .. } => TerminationReason::Checkmate,
+            GameStatus::Timeout { .. } => TerminationReason::Timeout,
+            GameStatus::Resigned { .. } => TerminationReason::Resignation,
+            GameStatus::Stalemate => TerminationReason::Stalemate,
+            GameStatus::DrawInsufficientMaterial => TerminationReason::InsufficientMaterial,
+            GameStatus::DrawTimeoutInsufficientMaterial => {
+                TerminationReason::TimeoutInsufficientMaterial
+            }
+            GameStatus::DrawFiftyMove => TerminationReason::FiftyMoveRule,
+            GameStatus::DrawSeventyFiveMove => TerminationReason::SeventyFiveMoveRule,
+            GameStatus::DrawThreefoldRepetition => TerminationReason::ThreefoldRepetition,
+            GameStatus::DrawFivefoldRepetition => TerminationReason::FivefoldRepetition,
+            GameStatus::DrawByClaim(r) => TerminationReason::DrawByClaim(*r),
+            GameStatus::DeclaredWin { .. } | GameStatus::DeclaredDraw => TerminationReason::Unknown,
+        }
     }
 }
 
@@ -301,12 +414,22 @@ impl ChessGame {
         }
 
         let mut start_fen: Option<String> = None;
+        let mut header_result: Option<DeclaredResult> = None;
+        let mut termination_tag: Option<String> = None;
         let mut body_lines = Vec::new();
         for line in trimmed.lines() {
             let l = line.trim();
             if l.starts_with('[') && l.ends_with(']') {
                 if let Some(rest) = l.strip_prefix("[FEN \"") {
                     start_fen = Some(rest.trim_end_matches("\"]").to_string());
+                } else if let Some(rest) = l.strip_prefix("[Result \"") {
+                    let raw_res = rest.trim_end_matches("\"]");
+                    let parsed = DeclaredResult::from_pgn_token(raw_res).ok_or_else(|| {
+                        format!("Cabecera [Result] inválida en PGN: '{raw_res}'.")
+                    })?;
+                    header_result = Some(parsed);
+                } else if let Some(rest) = l.strip_prefix("[Termination \"") {
+                    termination_tag = Some(rest.trim_end_matches("\"]").to_string());
                 }
             } else if !l.starts_with(';') && !l.is_empty() {
                 body_lines.push(l);
@@ -328,12 +451,19 @@ impl ChessGame {
 
         let mut game = Self::from_position_with_profile(initial_pos, rule_profile);
         let mut played_any = start_fen.is_some();
+        let mut movetext_result: Option<DeclaredResult> = None;
 
         for tok in clean_body.split_whitespace() {
-            if matches!(tok, "1-0" | "0-1" | "1/2-1/2" | "*") {
-                break;
+            if movetext_result.is_some() {
+                return Err(format!(
+                    "Tokens inesperados después del marcador de resultado PGN: '{tok}'."
+                ));
             }
-            // Saltar números de jugada como "1.", "12.", "1..."
+            if let Some(res) = DeclaredResult::from_pgn_token(tok) {
+                movetext_result = Some(res);
+                continue;
+            }
+            // Saltar números de jugada como "1.", "12.", "17..."
             let stripped_num = tok.trim_end_matches('.');
             if !stripped_num.is_empty() && stripped_num.chars().all(|c| c.is_ascii_digit()) {
                 continue;
@@ -361,6 +491,35 @@ impl ChessGame {
         if !played_any {
             return Err("No se encontraron jugadas válidas ni un FEN reconocido.".to_string());
         }
+
+        if let (Some(hdr), Some(txt)) = (header_result, movetext_result)
+            && hdr != txt
+        {
+            return Err(format!(
+                "Contradicción en PGN: cabecera [Result \"{}\"] no coincide con '{}' en el texto.",
+                hdr.as_pgn_str(),
+                txt.as_pgn_str()
+            ));
+        }
+
+        let declared = movetext_result.or(header_result);
+        let board_st = game.board_status();
+        let board_res = DeclaredResult::from_status(&board_st);
+
+        if board_st.is_over() {
+            if let Some(decl) = declared
+                && decl != board_res
+            {
+                return Err(format!(
+                    "Contradicción en PGN: la posición final termina con '{}' pero el PGN declara '{}'.",
+                    board_res.as_pgn_str(),
+                    decl.as_pgn_str()
+                ));
+            }
+        } else if let Some(decl) = declared {
+            game.forced_outcome = outcome_for_declared_result(decl, termination_tag.as_deref());
+        }
+
         Ok(game)
     }
 
@@ -422,6 +581,32 @@ impl ChessGame {
         })
     }
 
+    pub fn find_legal_move(
+        &self,
+        from: Square,
+        to: Square,
+        promotion: Option<Role>,
+    ) -> Option<Move> {
+        let candidates: Vec<Move> = self
+            .position
+            .legal_moves()
+            .into_iter()
+            .filter(|m| m.from() == Some(from) && (display_to_square(m) == to || m.to() == to))
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        if let Some(role) = promotion {
+            candidates.into_iter().find(|m| m.promotion() == Some(role))
+        } else {
+            candidates
+                .iter()
+                .find(|m| m.promotion() == Some(Role::Queen))
+                .cloned()
+                .or_else(|| Some(candidates[0]))
+        }
+    }
+
     pub fn try_make_move(
         &mut self,
         from: Square,
@@ -431,32 +616,9 @@ impl ChessGame {
         if self.status().is_over() {
             return Err("La partida ya terminó");
         }
-
-        let candidates: Vec<Move> = self
-            .position
-            .legal_moves()
-            .into_iter()
-            .filter(|m| m.from() == Some(from) && (display_to_square(m) == to || m.to() == to))
-            .collect();
-
-        if candidates.is_empty() {
-            return Err("Movimiento ilegal");
-        }
-
-        let chosen = if let Some(role) = promotion {
-            candidates
-                .into_iter()
-                .find(|m| m.promotion() == Some(role))
-                .ok_or("Promoción inválida")?
-        } else {
-            // If promotion isn't specified on a promotion move, default to Queen if needed
-            candidates
-                .iter()
-                .find(|m| m.promotion() == Some(Role::Queen))
-                .cloned()
-                .unwrap_or_else(|| candidates[0])
-        };
-
+        let chosen = self
+            .find_legal_move(from, to, promotion)
+            .ok_or("Movimiento o promoción ilegal")?;
         self.apply_legal_move(chosen)
     }
 
@@ -530,6 +692,13 @@ impl ChessGame {
     pub fn resign(&mut self, loser: Color) {
         if !self.status().is_over() {
             self.forced_outcome = Some(GameStatus::Resigned { winner: !loser });
+        }
+    }
+
+    /// Restaura un estado terminal explícito al recargar desde SQLite (rendición, tiempo, tablas reclamadas, etc.).
+    pub fn restore_terminal_status(&mut self, status: GameStatus) {
+        if status.is_over() && !self.board_status().is_over() {
+            self.forced_outcome = Some(status);
         }
     }
 
@@ -610,10 +779,8 @@ impl ChessGame {
         Ok(status)
     }
 
-    pub fn status(&self) -> GameStatus {
-        if let Some(ref forced) = self.forced_outcome {
-            return forced.clone();
-        }
+    /// Estado puro del tablero y reglas de posición (sin resultado forzado/declarado).
+    pub fn board_status(&self) -> GameStatus {
         // Prioridad absoluta al mate o tablas legales inmediatas (FIDE Art. 5 / 9.6)
         if let Outcome::Known(outcome) = self.position.outcome() {
             return match outcome {
@@ -649,6 +816,21 @@ impl ChessGame {
         } else {
             GameStatus::InProgress
         }
+    }
+
+    pub fn declared_result(&self) -> DeclaredResult {
+        DeclaredResult::from_status(&self.status())
+    }
+
+    pub fn termination_reason(&self) -> TerminationReason {
+        self.status().termination_reason()
+    }
+
+    pub fn status(&self) -> GameStatus {
+        if let Some(ref forced) = self.forced_outcome {
+            return forced.clone();
+        }
+        self.board_status()
     }
 
     /// Diferencia material en puntos estándar (P=1, C/A=3, T=5, D=9):
@@ -688,35 +870,7 @@ impl ChessGame {
         round_pgn: Option<&str>,
         time_control: Option<TimeControlPreset>,
     ) -> String {
-        let result = match self.status() {
-            GameStatus::Checkmate {
-                winner: Color::White,
-            }
-            | GameStatus::Timeout {
-                winner: Color::White,
-            }
-            | GameStatus::Resigned {
-                winner: Color::White,
-            } => "1-0",
-            GameStatus::Checkmate {
-                winner: Color::Black,
-            }
-            | GameStatus::Timeout {
-                winner: Color::Black,
-            }
-            | GameStatus::Resigned {
-                winner: Color::Black,
-            } => "0-1",
-            GameStatus::Stalemate
-            | GameStatus::DrawInsufficientMaterial
-            | GameStatus::DrawTimeoutInsufficientMaterial
-            | GameStatus::DrawFiftyMove
-            | GameStatus::DrawSeventyFiveMove
-            | GameStatus::DrawThreefoldRepetition
-            | GameStatus::DrawFivefoldRepetition
-            | GameStatus::DrawByClaim(_) => "1/2-1/2",
-            GameStatus::InProgress | GameStatus::Check(_) => "*",
-        };
+        let result = self.status().pgn_result_str();
 
         let date_val = date_pgn
             .filter(|s| !s.trim().is_empty())
@@ -730,11 +884,21 @@ impl ChessGame {
             out.push_str(&format!("[TimeControl \"{}\"]\n", tc.pgn_tag_value()));
         }
         out.push('\n');
+        let (mut fullmove, init_turn) = self
+            .snapshots
+            .first()
+            .map(|s| (s.position.fullmoves().get(), s.position.turn()))
+            .unwrap_or((1, Color::White));
         for (i, rec) in self.history.iter().enumerate() {
-            if i % 2 == 0 {
-                out.push_str(&format!("{}. {} ", i / 2 + 1, rec.san));
+            if rec.mover_color == Color::White {
+                out.push_str(&format!("{fullmove}. {} ", rec.san));
             } else {
-                out.push_str(&format!("{} ", rec.san));
+                if i == 0 && init_turn == Color::Black {
+                    out.push_str(&format!("{fullmove}... {} ", rec.san));
+                } else {
+                    out.push_str(&format!("{} ", rec.san));
+                }
+                fullmove += 1;
             }
         }
         out.push_str(result);
@@ -811,6 +975,39 @@ impl ChessGame {
     }
 }
 
+fn outcome_for_declared_result(
+    result: DeclaredResult,
+    termination_tag: Option<&str>,
+) -> Option<GameStatus> {
+    let term_lower = termination_tag.map(|s| s.trim().to_ascii_lowercase());
+    match result {
+        DeclaredResult::Ongoing => None,
+        DeclaredResult::WhiteWins => Some(match term_lower.as_deref() {
+            Some("time forfeit") => GameStatus::Timeout {
+                winner: Color::White,
+            },
+            Some("resignation") | Some("abandonment") => GameStatus::Resigned {
+                winner: Color::White,
+            },
+            _ => GameStatus::DeclaredWin {
+                winner: Color::White,
+            },
+        }),
+        DeclaredResult::BlackWins => Some(match term_lower.as_deref() {
+            Some("time forfeit") => GameStatus::Timeout {
+                winner: Color::Black,
+            },
+            Some("resignation") | Some("abandonment") => GameStatus::Resigned {
+                winner: Color::Black,
+            },
+            _ => GameStatus::DeclaredWin {
+                winner: Color::Black,
+            },
+        }),
+        DeclaredResult::Draw => Some(GameStatus::DeclaredDraw),
+    }
+}
+
 fn strip_pgn_braces_and_nags(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut brace_depth = 0usize;
@@ -882,6 +1079,24 @@ fn has_only_same_color_bishops(bishops: shakmaty::Bitboard) -> bool {
     (bishops & light_squares).is_empty() || (bishops & dark_squares).is_empty()
 }
 
+/// Cuenta nodos de jugadas legales hasta `depth` (estándar perft para validar reglas).
+pub fn perft(pos: &Chess, depth: u32) -> u64 {
+    if depth == 0 {
+        return 1;
+    }
+    let legal = pos.legal_moves();
+    if depth == 1 {
+        return legal.len() as u64;
+    }
+    let mut nodes = 0u64;
+    for mv in legal {
+        if let Ok(next) = pos.clone().play(mv) {
+            nodes += perft(&next, depth - 1);
+        }
+    }
+    nodes
+}
+
 pub fn display_to_square(mv: &Move) -> Square {
     match mv {
         Move::Castle { king, rook } => {
@@ -894,20 +1109,36 @@ pub fn display_to_square(mv: &Move) -> Square {
 
 /// Lector PGN independiente basado en `shakmaty::san::SanPlus` para verificar archivos exportados.
 pub fn replay_pgn_movetext(pgn: &str) -> Result<(String, String), String> {
-    let mut result_hdr = String::from("*");
+    let mut result_hdr: Option<String> = None;
+    let mut start_fen: Option<String> = None;
     let mut movetext = Vec::new();
     for line in pgn.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("[Result \"") {
-            result_hdr = rest.trim_end_matches("\"]").to_string();
+            result_hdr = Some(rest.trim_end_matches("\"]").to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("[FEN \"") {
+            start_fen = Some(rest.trim_end_matches("\"]").to_string());
         } else if !trimmed.starts_with('[') && !trimmed.is_empty() {
             movetext.push(trimmed);
         }
     }
     let joined = movetext.join(" ");
-    let mut pos = Chess::default();
+    let mut pos = if let Some(fen_str) = start_fen {
+        let fen: Fen = fen_str
+            .parse()
+            .map_err(|_| "FEN inválido en PGN.".to_string())?;
+        fen.into_position(shakmaty::CastlingMode::Standard)
+            .map_err(|e| format!("Posición FEN ilegal: {e}"))?
+    } else {
+        Chess::default()
+    };
+    let mut movetext_result: Option<String> = None;
     for tok in joined.split_whitespace() {
-        if tok.ends_with('.') || matches!(tok, "1-0" | "0-1" | "1/2-1/2" | "*") {
+        if matches!(tok, "1-0" | "0-1" | "1/2-1/2" | "*") {
+            movetext_result = Some(tok.to_string());
+            continue;
+        }
+        if tok.ends_with('.') {
             continue;
         }
         let sp: SanPlus = tok
@@ -921,8 +1152,16 @@ pub fn replay_pgn_movetext(pgn: &str) -> Result<(String, String), String> {
             .play(mv)
             .map_err(|e| format!("No se pudo aplicar '{tok}': {e}"))?;
     }
+    let final_result = match (result_hdr, movetext_result) {
+        (Some(h), Some(m)) if h != m => {
+            return Err(format!("Inconsistencia entre [Result \"{h}\"] y '{m}'."));
+        }
+        (Some(h), _) => h,
+        (None, Some(m)) => m,
+        (None, None) => "*".to_string(),
+    };
     let fen = Fen::from_position(&pos, shakmaty::EnPassantMode::Legal).to_string();
-    Ok((fen, result_hdr))
+    Ok((fen, final_result))
 }
 
 fn repetition_key(pos: &Chess) -> String {
@@ -1195,5 +1434,174 @@ mod tests {
             ChessGame::from_position_with_profile(hm149_pos, GameRuleProfile::Competitivo);
         g75.try_make_move(Square::H1, Square::G1, None).unwrap();
         assert_eq!(g75.status(), GameStatus::DrawSeventyFiveMove);
+    }
+
+    #[test]
+    fn pgn_roundtrip_preserves_declared_result() {
+        let imported = ChessGame::from_pgn_or_fen("1. e4 e5 1-0", GameRuleProfile::Casual)
+            .expect("PGN válido");
+        assert!(
+            imported.status().is_over(),
+            "estado actual: {:?}",
+            imported.status()
+        );
+        // No inferir abandono si el PGN no indica Termination
+        assert_eq!(imported.board_status(), GameStatus::InProgress);
+        assert_eq!(imported.declared_result(), DeclaredResult::WhiteWins);
+        assert_eq!(imported.termination_reason(), TerminationReason::Unknown);
+        assert_eq!(
+            imported.status(),
+            GameStatus::DeclaredWin {
+                winner: Color::White
+            }
+        );
+
+        let reexported = imported.to_pgn_full("Blancas", "Negras", "Test", None, None, None);
+        assert!(reexported.contains("[Result \"1-0\"]"));
+        assert!(reexported.ends_with("1. e4 e5 1-0"));
+        let (_, reader_res) = replay_pgn_movetext(&reexported).expect("lector independiente");
+        assert_eq!(reader_res, "1-0");
+    }
+
+    #[test]
+    fn pgn_results_header_movetext_fools_mate_and_contradictions() {
+        // 1-0, 0-1, 1/2-1/2 y * tanto en cabecera como en texto
+        for (res_str, expected_decl, expected_reason) in [
+            ("1-0", DeclaredResult::WhiteWins, TerminationReason::Unknown),
+            ("0-1", DeclaredResult::BlackWins, TerminationReason::Unknown),
+            ("1/2-1/2", DeclaredResult::Draw, TerminationReason::Unknown),
+            ("*", DeclaredResult::Ongoing, TerminationReason::Ongoing),
+        ] {
+            let hdr_only = format!("[Result \"{res_str}\"]\n\n1. e4 e5");
+            let g_hdr = ChessGame::from_pgn_or_fen(&hdr_only, GameRuleProfile::Casual).unwrap();
+            assert_eq!(g_hdr.declared_result(), expected_decl);
+            assert_eq!(g_hdr.termination_reason(), expected_reason);
+            let exp_hdr = g_hdr.to_pgn_full("B", "N", "H", None, None, None);
+            assert_eq!(replay_pgn_movetext(&exp_hdr).unwrap().1, res_str);
+
+            let both = format!("[Result \"{res_str}\"]\n\n1. e4 e5 {res_str}");
+            let g_both = ChessGame::from_pgn_or_fen(&both, GameRuleProfile::Casual).unwrap();
+            assert_eq!(g_both.declared_result(), expected_decl);
+            let exp_both = g_both.to_pgn_full("B", "N", "B", None, None, None);
+            assert_eq!(replay_pgn_movetext(&exp_both).unwrap().1, res_str);
+        }
+
+        // Repetir mate del loco Qh4# 0-1 y validar en lector independiente
+        let fools = "[Event \"Mate del Loco\"]\n[Result \"0-1\"]\n\n1. f3 e5 2. g4 Qh4# 0-1";
+        let gf = ChessGame::from_pgn_or_fen(fools, GameRuleProfile::Casual).unwrap();
+        assert_eq!(
+            gf.status(),
+            GameStatus::Checkmate {
+                winner: Color::Black
+            }
+        );
+        assert_eq!(gf.termination_reason(), TerminationReason::Checkmate);
+        let pgn_fools = gf.to_pgn_full("B", "N", "Mate", None, None, None);
+        assert!(pgn_fools.contains("2. g4 Qh4# 0-1"));
+        assert_eq!(replay_pgn_movetext(&pgn_fools).unwrap().1, "0-1");
+
+        // Contradicciones explícitas rechazadas sin corromper
+        assert!(
+            ChessGame::from_pgn_or_fen("[Result \"1-0\"]\n\n1. e4 e5 0-1", GameRuleProfile::Casual)
+                .is_err()
+        );
+        assert!(
+            ChessGame::from_pgn_or_fen("[Result \"1-0\"]\n\n1. e4 e5 *", GameRuleProfile::Casual)
+                .is_err()
+        );
+        assert!(
+            ChessGame::from_pgn_or_fen("1. f3 e5 2. g4 Qh4# 1-0", GameRuleProfile::Casual)
+                .is_err()
+        );
+        assert!(
+            ChessGame::from_pgn_or_fen(
+                "[Result \"*\"]\n\n1. f3 e5 2. g4 Qh4# *",
+                GameRuleProfile::Casual
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn pgn_numbering_from_custom_fen_respects_fullmove_and_turn() {
+        let black_fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 17";
+        let mut g_black = ChessGame::from_pgn_or_fen(black_fen, GameRuleProfile::Casual).unwrap();
+        g_black.try_make_move(Square::E7, Square::E5, None).unwrap();
+        let pgn_e5 = g_black.to_pgn_full("B", "N", "FEN 17b", None, None, None);
+        assert!(pgn_e5.contains("[SetUp \"1\"]"));
+        assert!(pgn_e5.contains(&format!("[FEN \"{black_fen}\"]")));
+        assert!(
+            pgn_e5.ends_with("17... e5 *"),
+            "PGN con turno negro en jugada 17:\n{pgn_e5}"
+        );
+
+        g_black.try_make_move(Square::G1, Square::F3, None).unwrap();
+        let pgn_nf3 = g_black.to_pgn_full("B", "N", "FEN 17b+18w", None, None, None);
+        assert!(
+            pgn_nf3.ends_with("17... e5 18. Nf3 *"),
+            "PGN continuación jugada 18:\n{pgn_nf3}"
+        );
+
+        let reimported = ChessGame::from_pgn_or_fen(&pgn_nf3, GameRuleProfile::Casual).unwrap();
+        assert_eq!(reimported.to_fen(), g_black.to_fen());
+        let (reader_fen, reader_res) = replay_pgn_movetext(&pgn_nf3).unwrap();
+        assert_eq!(reader_fen, g_black.to_fen());
+        assert_eq!(reader_res, "*");
+
+        // Inicio con blancas en jugada 17
+        let white_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 17";
+        let mut g_white = ChessGame::from_pgn_or_fen(white_fen, GameRuleProfile::Casual).unwrap();
+        g_white.try_make_move(Square::E2, Square::E4, None).unwrap();
+        g_white.try_make_move(Square::E7, Square::E5, None).unwrap();
+        g_white.try_make_move(Square::G1, Square::F3, None).unwrap();
+        let pgn_w17 = g_white.to_pgn_full("B", "N", "FEN 17w", None, None, None);
+        assert!(
+            pgn_w17.ends_with("17. e4 e5 18. Nf3 *"),
+            "PGN con blancas en jugada 17:\n{pgn_w17}"
+        );
+        let reimported_w = ChessGame::from_pgn_or_fen(&pgn_w17, GameRuleProfile::Casual).unwrap();
+        assert_eq!(reimported_w.to_fen(), g_white.to_fen());
+    }
+
+    #[test]
+    fn perft_reference_positions_match_chessprogramming_wiki() {
+        let parse_fen = |s: &str| -> Chess {
+            s.parse::<Fen>()
+                .unwrap()
+                .into_position(shakmaty::CastlingMode::Standard)
+                .unwrap()
+        };
+
+        // 1. Posición inicial (CPW Perft Results)
+        let start = Chess::default();
+        assert_eq!(perft(&start, 1), 20);
+        assert_eq!(perft(&start, 2), 400);
+        assert_eq!(perft(&start, 3), 8_902);
+        assert_eq!(perft(&start, 4), 197_281);
+
+        // 2. Posición 2 ("Kiwipete"): enroques, clavadas, promociones y capturas
+        let kiwipete = parse_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+        assert_eq!(perft(&kiwipete, 1), 48);
+        assert_eq!(perft(&kiwipete, 2), 2_039);
+        assert_eq!(perft(&kiwipete, 3), 97_862);
+
+        // 3. Posición 3: captura al paso que expone al rey y clavadas
+        let pos3 = parse_fen("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1");
+        assert_eq!(perft(&pos3, 1), 14);
+        assert_eq!(perft(&pos3, 2), 191);
+        assert_eq!(perft(&pos3, 3), 2_812);
+        assert_eq!(perft(&pos3, 4), 43_238);
+
+        // 4. Posición 4: subpromociones, enroques bloqueados y jaques
+        let pos4 = parse_fen("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1");
+        assert_eq!(perft(&pos4, 1), 6);
+        assert_eq!(perft(&pos4, 2), 264);
+        assert_eq!(perft(&pos4, 3), 9_467);
+
+        // 5. Posición 5: promociones y enroque
+        let pos5 = parse_fen("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8");
+        assert_eq!(perft(&pos5, 1), 44);
+        assert_eq!(perft(&pos5, 2), 1_486);
+        assert_eq!(perft(&pos5, 3), 62_379);
     }
 }

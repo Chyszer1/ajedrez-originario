@@ -779,6 +779,17 @@ fn handle_board_clicks(
                 session.hud_dirty = true;
                 return;
             }
+            if session.game.rule_profile().is_competitive()
+                && let Some(mv) = session.game.find_legal_move(selected_sq, clicked_sq, None)
+                && let Some(reason) = session.game.can_claim_draw_after_move(&mv)
+            {
+                session.pending_draw_claim = Some((selected_sq, clicked_sq, None, reason));
+                session.selected = None;
+                session.legal_targets.clear();
+                session.board_dirty = true;
+                session.hud_dirty = true;
+                return;
+            }
             if session
                 .game
                 .try_make_move(selected_sq, clicked_sq, None)

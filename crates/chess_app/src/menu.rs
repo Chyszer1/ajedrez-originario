@@ -3,9 +3,11 @@ use bevy::window::{MonitorSelection, WindowMode};
 use chess_core::{BOT_PROFILES, ChessGame, Color as ChessColor, Faction, Role, STRATEGY_CATALOG};
 
 use crate::assets::PieceSprites;
+use crate::hud::copy_text_to_windows_clipboard;
 use crate::persistence::{
-    PersistenceState, app_data_dir, delete_history_entry_db, open_folder_in_explorer,
-    read_windows_clipboard_text, reload_persistence_cache, toggle_favorite_db,
+    PersistenceState, app_data_dir, delete_history_entry_db, format_diagnostics_report,
+    open_folder_in_explorer, read_windows_clipboard_text, reload_persistence_cache,
+    toggle_favorite_db,
 };
 use crate::prefs::UserPreferences;
 use crate::sound::SoundSettings;
@@ -68,6 +70,10 @@ enum MenuAction {
     LoadHistoryPlay(i64),
     LoadHistoryReview(i64),
     DeleteHistory(i64),
+    ToggleFavoritesFilter,
+    PrevHistoryPage,
+    NextHistoryPage,
+    CopyDiagnostics,
     StartGame,
 }
 
@@ -1029,24 +1035,72 @@ fn spawn_menu_tree(
                         ));
                     }
 
-                    // Historial reciente con favoritos
-                    saved.spawn((
-                        Text::new(format!(
-                            "Historial guardado ({} partidas, ★ favoritos primero):",
-                            persistence.history.len()
-                        )),
-                        scaled_font(12.5, ts),
-                        TextColor(Color::srgb(0.90, 0.82, 0.68)),
-                    ));
+                    // Historial reciente con favoritos, filtro y paginación
+                    let total_hist = persistence.history_total;
+                    let total_pages = total_hist.max(1).div_ceil(5);
+                    let cur_page = (persistence.history_page + 1).min(total_pages);
+                    saved
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::SpaceBetween,
+                            column_gap: px(6.0),
+                            ..default()
+                        })
+                        .with_children(|hrow| {
+                            hrow.spawn((
+                                Text::new(format!(
+                                    "Historial ({total_hist}, pág {cur_page}/{total_pages}):"
+                                )),
+                                scaled_font(12.5, ts),
+                                TextColor(Color::srgb(0.90, 0.82, 0.68)),
+                            ));
+                            hrow.spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                column_gap: px(5.0),
+                                ..default()
+                            })
+                            .with_children(|controls| {
+                                let fav_lbl = if persistence.history_favorites_only {
+                                    "Solo ★: Sí"
+                                } else {
+                                    "Solo ★: No"
+                                };
+                                for (act, lbl) in [
+                                    (MenuAction::ToggleFavoritesFilter, fav_lbl),
+                                    (MenuAction::PrevHistoryPage, "< Ant"),
+                                    (MenuAction::NextHistoryPage, "Sig >"),
+                                ] {
+                                    controls
+                                        .spawn((
+                                            Node {
+                                                padding: UiRect::axes(px(7.0), px(3.0)),
+                                                border: UiRect::all(px(1.0)),
+                                                border_radius: BorderRadius::all(px(4.0)),
+                                                ..default()
+                                            },
+                                            BackgroundColor(Color::srgb(0.22, 0.17, 0.13)),
+                                            BorderColor::all(Color::srgb(0.52, 0.39, 0.24)),
+                                            act,
+                                        ))
+                                        .observe(on_menu_click)
+                                        .with_child((
+                                            Text::new(lbl),
+                                            scaled_font(11.0, ts),
+                                            TextColor(Color::srgb(0.94, 0.88, 0.78)),
+                                        ));
+                                }
+                            });
+                        });
 
                     if persistence.history.is_empty() {
                         saved.spawn((
-                            Text::new("Aún no hay partidas terminadas en la base local."),
+                            Text::new("Sin partidas en esta vista del historial."),
                             scaled_font(11.5, ts),
                             TextColor(Color::srgb(0.68, 0.62, 0.54)),
                         ));
                     } else {
-                        for entry in persistence.history.iter().take(4) {
+                        for entry in &persistence.history {
                             let star = if entry.favorite { "★" } else { "☆" };
                             saved
                                 .spawn(Node {
@@ -1098,7 +1152,7 @@ fn spawn_menu_tree(
 
                                     for (act, lbl) in [
                                         (MenuAction::LoadHistoryReview(entry.id), "Revisar"),
-                                        (MenuAction::LoadHistoryPlay(entry.id), "Jugar"),
+                                        (MenuAction::LoadHistoryPlay(entry.id), "Desde aquí"),
                                         (MenuAction::DeleteHistory(entry.id), "X"),
                                     ] {
                                         row.spawn((
@@ -1361,6 +1415,44 @@ fn spawn_menu_tree(
                             ));
                         });
                     });
+
+                    // Diagnóstico sin datos personales
+                    opts.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        column_gap: px(8.0),
+                        ..default()
+                    })
+                    .with_children(|drow| {
+                        drow.spawn((
+                            Text::new(
+                                persistence
+                                    .status_message
+                                    .clone()
+                                    .unwrap_or_else(|| "Diagnóstico listo (sin datos personales)".to_string()),
+                            ),
+                            scaled_font(11.5, ts),
+                            TextColor(Color::srgb(0.76, 0.70, 0.60)),
+                        ));
+                        drow.spawn((
+                            Node {
+                                padding: UiRect::axes(px(10.0), px(5.0)),
+                                border: UiRect::all(px(1.2)),
+                                border_radius: BorderRadius::all(px(6.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.22, 0.17, 0.13)),
+                            BorderColor::all(Color::srgb(0.56, 0.43, 0.27)),
+                            MenuAction::CopyDiagnostics,
+                        ))
+                        .observe(on_menu_click)
+                        .with_child((
+                            Text::new("Copiar diagnóstico"),
+                            scaled_font(11.5, ts),
+                            TextColor(Color::srgb(0.95, 0.89, 0.78)),
+                        ));
+                    });
                 });
             });
         });
@@ -1396,6 +1488,7 @@ fn on_menu_click(
     mut sound_settings: ResMut<SoundSettings>,
     mut updater: ResMut<UpdaterState>,
     mut persistence: ResMut<PersistenceState>,
+    time: Res<Time>,
     mut windows: Query<&mut Window>,
     mut commands: Commands,
     mut next_state: ResMut<NextState<AppState>>,
@@ -1554,14 +1647,19 @@ fn on_menu_click(
             }
         }
         MenuAction::ToggleHistoryFav(id) => {
-            let _ = toggle_favorite_db(&persistence.db_path, id);
-            reload_persistence_cache(&mut persistence);
+            if let Err(err) = toggle_favorite_db(&persistence.db_path, id) {
+                persistence.status_message = Some(err);
+            } else {
+                persistence.status_message = None;
+                reload_persistence_cache(&mut persistence);
+            }
             ui_state.rebuild_requested = true;
         }
         MenuAction::LoadHistoryPlay(id) => {
             if let Some(entry) = persistence.history.iter().find(|e| e.id == id) {
-                match entry.snapshot.to_session() {
+                match entry.snapshot.to_playable_fork_session() {
                     Ok(session) => {
+                        persistence.status_message = None;
                         commands.insert_resource(session);
                         next_state.set(AppState::Playing);
                     }
@@ -1576,6 +1674,7 @@ fn on_menu_click(
             if let Some(entry) = persistence.history.iter().find(|e| e.id == id) {
                 match entry.snapshot.to_session() {
                     Ok(session) => {
+                        persistence.status_message = None;
                         commands.insert_resource(ReviewSession::from_game_session(&session));
                         next_state.set(AppState::Review);
                     }
@@ -1587,8 +1686,47 @@ fn on_menu_click(
             }
         }
         MenuAction::DeleteHistory(id) => {
-            let _ = delete_history_entry_db(&persistence.db_path, id);
+            if let Err(err) = delete_history_entry_db(&persistence.db_path, id) {
+                persistence.status_message = Some(err);
+            } else {
+                persistence.status_message = None;
+                reload_persistence_cache(&mut persistence);
+            }
+            ui_state.rebuild_requested = true;
+        }
+        MenuAction::ToggleFavoritesFilter => {
+            persistence.history_favorites_only = !persistence.history_favorites_only;
+            persistence.history_page = 0;
             reload_persistence_cache(&mut persistence);
+            ui_state.rebuild_requested = true;
+        }
+        MenuAction::PrevHistoryPage => {
+            if persistence.history_page > 0 {
+                persistence.history_page -= 1;
+                reload_persistence_cache(&mut persistence);
+                ui_state.rebuild_requested = true;
+            }
+        }
+        MenuAction::NextHistoryPage => {
+            let total_pages = persistence.history_total.max(1).div_ceil(5);
+            if persistence.history_page + 1 < total_pages {
+                persistence.history_page += 1;
+                reload_persistence_cache(&mut persistence);
+                ui_state.rebuild_requested = true;
+            }
+        }
+        MenuAction::CopyDiagnostics => {
+            let fps = if time.delta_secs() > 0.0001 {
+                1.0 / time.delta_secs()
+            } else {
+                0.0
+            };
+            let txt = format_diagnostics_report(CURRENT_VERSION, &persistence, fps);
+            persistence.status_message = Some(if copy_text_to_windows_clipboard(&txt) {
+                "Diagnóstico copiado al portapapeles.".to_string()
+            } else {
+                "No se pudo copiar el diagnóstico.".to_string()
+            });
             ui_state.rebuild_requested = true;
         }
         MenuAction::StartGame => {

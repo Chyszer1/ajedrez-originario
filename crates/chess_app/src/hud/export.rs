@@ -102,7 +102,7 @@ fn pgn_export_dir() -> PathBuf {
 }
 
 #[cfg(target_os = "windows")]
-fn copy_text_to_windows_clipboard(text: &str) -> bool {
+pub(crate) fn copy_text_to_windows_clipboard(text: &str) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let Ok(mut child) = Command::new("clip.exe")
@@ -121,7 +121,7 @@ fn copy_text_to_windows_clipboard(text: &str) -> bool {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn copy_text_to_windows_clipboard(_text: &str) -> bool {
+pub(crate) fn copy_text_to_windows_clipboard(_text: &str) -> bool {
     false
 }
 

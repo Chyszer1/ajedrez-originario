@@ -1,9 +1,22 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use bevy::prelude::*;
 use chess_core::{
-    BOT_PROFILES, BotId, ChessGame, Color, ComplexityLevel, Faction, GameMode, GamePhase,
-    GameReviewReport, GameRuleProfile, HistoricalSchool, MoveRecord, Piece, Square, StrategicStyle,
-    TimeControlPreset,
+    BOT_PROFILES, BotId, ChessGame, Color, ComplexityLevel, DrawClaimReason, Faction, GameMode,
+    GamePhase, GameReviewReport, GameRuleProfile, GameStatus, HistoricalSchool, MoveRecord, Piece,
+    Role, Square, StrategicStyle, TimeControlPreset,
 };
+
+static NEXT_GAME_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub fn next_game_id() -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = NEXT_GAME_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("g_{ms}_{seq}")
+}
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AppState {
@@ -206,6 +219,7 @@ impl BoardMetrics {
 /// Estado en vivo de la partida actual.
 #[derive(Resource, Debug)]
 pub struct GameSession {
+    pub game_id: String,
     pub game: ChessGame,
     pub mode: GameMode,
     pub piece_style: PieceSetStyle,
@@ -214,6 +228,7 @@ pub struct GameSession {
     pub selected: Option<Square>,
     pub legal_targets: Vec<Square>,
     pub pending_promotion: Option<(Square, Square)>,
+    pub pending_draw_claim: Option<(Square, Square, Option<Role>, DrawClaimReason)>,
     pub ai_thinking: bool,
     pub sidebar_collapsed: bool,
     pub board_dirty: bool,
@@ -235,6 +250,7 @@ impl GameSession {
     pub fn from_config(cfg: &MatchConfig) -> Self {
         let initial_secs = cfg.time_control.initial_secs();
         Self {
+            game_id: next_game_id(),
             game: ChessGame::new_with_profile(cfg.rule_profile),
             mode: cfg.game_mode(),
             piece_style: cfg.piece_style,
@@ -243,6 +259,7 @@ impl GameSession {
             selected: None,
             legal_targets: Vec::new(),
             pending_promotion: None,
+            pending_draw_claim: None,
             ai_thinking: false,
             sidebar_collapsed: false,
             board_dirty: true,
@@ -325,6 +342,7 @@ impl GameSession {
         self.selected = None;
         self.legal_targets.clear();
         self.pending_promotion = None;
+        self.pending_draw_claim = None;
         self.animate_last_move = false;
         self.board_dirty = true;
         self.hud_dirty = true;
@@ -337,6 +355,7 @@ impl GameSession {
         self.selected = None;
         self.legal_targets.clear();
         self.pending_promotion = None;
+        self.pending_draw_claim = None;
         self.board_dirty = true;
         self.hud_dirty = true;
     }
@@ -360,10 +379,12 @@ impl GameSession {
 
     pub fn reset(&mut self) {
         let profile = self.game.rule_profile();
+        self.game_id = next_game_id();
         self.game = ChessGame::new_with_profile(profile);
         self.selected = None;
         self.legal_targets.clear();
         self.pending_promotion = None;
+        self.pending_draw_claim = None;
         self.ai_thinking = false;
         self.board_dirty = true;
         self.hud_dirty = true;
@@ -386,7 +407,10 @@ impl GameSession {
     }
 
     pub fn is_human_turn(&self) -> bool {
-        if self.game.status().is_over() || self.pending_promotion.is_some() {
+        if self.game.status().is_over()
+            || self.pending_promotion.is_some()
+            || self.pending_draw_claim.is_some()
+        {
             return false;
         }
         match self.mode {
@@ -396,12 +420,52 @@ impl GameSession {
     }
 
     pub fn is_ai_turn(&self) -> bool {
-        if self.game.status().is_over() || self.pending_promotion.is_some() {
+        if self.game.status().is_over()
+            || self.pending_promotion.is_some()
+            || self.pending_draw_claim.is_some()
+        {
             return false;
         }
         match self.mode {
             GameMode::LocalTwoPlayer => false,
             GameMode::VsAi { human_color, .. } => self.game.turn() != human_color,
+        }
+    }
+
+    /// Ejecuta una sola vez la jugada prevista pendiente de reclamación FIDE (reclamando tablas o jugando normal).
+    pub fn resolve_pending_draw_claim(&mut self, claim_draw: bool) -> Option<(String, bool, GameStatus)> {
+        let (from, to, promo, _) = self.pending_draw_claim.take()?;
+        let mover = self.game.turn();
+        let mv = self.game.find_legal_move(from, to, promo)?;
+        let ok = if claim_draw {
+            self.game.claim_draw_after_move(mv).is_ok()
+        } else {
+            self.game.apply_legal_move(mv).is_ok()
+        };
+        if !ok {
+            return None;
+        }
+        self.record_move_played(mover);
+        let status = self.game.status();
+        let (san, captured) = self
+            .game
+            .last_move()
+            .map(|m| (m.san.clone(), m.captured.is_some()))
+            .unwrap_or_default();
+        self.animate_last_move = true;
+        self.selected = None;
+        self.legal_targets.clear();
+        self.board_dirty = true;
+        self.hud_dirty = true;
+        Some((san, captured, status))
+    }
+
+    pub fn cancel_pending_draw_claim(&mut self) {
+        if self.pending_draw_claim.take().is_some() {
+            self.selected = None;
+            self.legal_targets.clear();
+            self.board_dirty = true;
+            self.hud_dirty = true;
         }
     }
 
@@ -571,5 +635,75 @@ mod tests {
         casual.game.flag_timeout(Color::White);
         casual.mark_forced_end();
         assert!(!casual.undo_last_human_turn());
+    }
+
+    #[test]
+    fn competitive_planned_draw_claim_allows_claim_play_or_cancel_without_double_move() {
+        let setup = |claim_cfg: &MatchConfig| {
+            let mut s = GameSession::from_config(claim_cfg);
+            let cycle = |s: &mut GameSession| {
+                for (f, t) in [
+                    (Square::G1, Square::F3),
+                    (Square::G8, Square::F6),
+                    (Square::F3, Square::G1),
+                    (Square::F6, Square::G8),
+                ] {
+                    let c = s.game.turn();
+                    s.game.try_make_move(f, t, None).unwrap();
+                    s.record_move_played(c);
+                }
+            };
+            cycle(&mut s);
+            cycle(&mut s);
+            for (f, t) in [
+                (Square::G1, Square::F3),
+                (Square::G8, Square::F6),
+                (Square::F3, Square::G1),
+            ] {
+                let c = s.game.turn();
+                s.game.try_make_move(f, t, None).unwrap();
+                s.record_move_played(c);
+            }
+            s
+        };
+
+        let cfg = MatchConfig {
+            rule_profile: GameRuleProfile::Competitivo,
+            time_control: TimeControlPreset::Rapid10Plus5,
+            ..Default::default()
+        };
+
+        // 1) Cancelar: 0 jugadas ejecutadas, relojes intactos
+        let mut s_cancel = setup(&cfg);
+        let len_before = s_cancel.game.history().len();
+        let black_before = s_cancel.black_time_secs;
+        let mv = s_cancel
+            .game
+            .find_legal_move(Square::F6, Square::G8, None)
+            .unwrap();
+        let reason = s_cancel.game.can_claim_draw_after_move(&mv).unwrap();
+        s_cancel.pending_draw_claim = Some((Square::F6, Square::G8, None, reason));
+        s_cancel.cancel_pending_draw_claim();
+        assert_eq!(s_cancel.game.history().len(), len_before);
+        assert!((s_cancel.black_time_secs - black_before).abs() < 0.01);
+        assert!(!s_cancel.game.status().is_over());
+
+        // 2) Solo jugar: exactamente 1 jugada (y 1 incremento), sin reclamar tablas
+        let mut s_play = setup(&cfg);
+        s_play.pending_draw_claim = Some((Square::F6, Square::G8, None, reason));
+        let (_, _, st_play) = s_play.resolve_pending_draw_claim(false).unwrap();
+        assert_eq!(s_play.game.history().len(), len_before + 1);
+        assert!((s_play.black_time_secs - (black_before + 5.0)).abs() < 0.01);
+        assert!(!st_play.is_over());
+
+        // 3) Reclamar y jugar: exactamente 1 jugada y partida cerrada por tablas reclamadas
+        let mut s_claim = setup(&cfg);
+        s_claim.pending_draw_claim = Some((Square::F6, Square::G8, None, reason));
+        let (_, _, st_claim) = s_claim.resolve_pending_draw_claim(true).unwrap();
+        assert_eq!(s_claim.game.history().len(), len_before + 1);
+        assert_eq!(
+            st_claim,
+            GameStatus::DrawByClaim(DrawClaimReason::ThreefoldRepetition)
+        );
     }
 }

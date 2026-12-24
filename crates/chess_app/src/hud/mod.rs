@@ -12,6 +12,7 @@ mod clocks;
 mod export;
 
 use clocks::{format_clock, sync_hud_clocks_and_advantage, tick_chess_clocks};
+pub(crate) use export::copy_text_to_windows_clipboard;
 use export::{current_utc_pgn_date, export_pgn_file_and_clipboard};
 
 #[derive(Component, Clone, Copy)]
@@ -29,6 +30,9 @@ enum HudAction {
     TogglePieceStyle,
     ToggleSound,
     Promote(Role),
+    ConfirmPlannedDrawClaim,
+    PlayPlannedWithoutDrawClaim,
+    CancelPlannedDrawClaim,
 }
 
 #[derive(Component)]
@@ -133,6 +137,12 @@ struct PromoCardIcon(Role);
 struct PromoCardLabel(Role);
 
 #[derive(Component)]
+struct DrawClaimModal;
+
+#[derive(Component)]
+struct DrawClaimModalText;
+
+#[derive(Component)]
 struct GameOverBanner;
 
 #[derive(Component)]
@@ -152,6 +162,7 @@ impl Plugin for HudPlugin {
                     sync_hud_layout_and_turn,
                     sync_hud_factions_and_captures,
                     sync_hud_clocks_and_advantage,
+                    sync_draw_claim_modal,
                     sync_sound_hud_label,
                     clear_hud_dirty,
                 )
@@ -176,6 +187,10 @@ fn handle_hud_hotkeys(
         session.hud_dirty = true;
     }
     if keys.just_pressed(KeyCode::Escape) {
+        if session.pending_draw_claim.is_some() {
+            session.cancel_pending_draw_claim();
+            return;
+        }
         if confirm.active.take().is_some() {
             return;
         }
@@ -937,6 +952,101 @@ fn setup_hud(
                         });
                 });
         });
+
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0.0),
+                right: px(0.0),
+                top: px(0.0),
+                bottom: px(0.0),
+                display: Display::None,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.04, 0.03, 0.02, 0.72)),
+            DrawClaimModal,
+            DespawnOnExit(AppState::Playing),
+        ))
+        .with_children(|overlay| {
+            overlay
+                .spawn((
+                    Node {
+                        width: px(460.0),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: px(12.0),
+                        padding: UiRect::all(px(20.0)),
+                        border: UiRect::all(px(2.0)),
+                        border_radius: BorderRadius::all(px(12.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.16, 0.12, 0.10)),
+                    BorderColor::all(Color::srgb(0.85, 0.68, 0.35)),
+                ))
+                .with_children(|modal| {
+                    modal.spawn((
+                        Text::new("Reclamación FIDE por jugada prevista"),
+                        ui_font(18.0),
+                        TextColor(Color::srgb(0.96, 0.88, 0.72)),
+                    ));
+                    modal.spawn((
+                        Text::new(""),
+                        ui_font(13.5),
+                        TextLayout::justify(Justify::Center),
+                        TextColor(Color::srgb(0.88, 0.82, 0.72)),
+                        DrawClaimModalText,
+                    ));
+                    modal
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: px(10.0),
+                            ..default()
+                        })
+                        .with_children(|btns| {
+                            for (act, lbl, bg, bd) in [
+                                (
+                                    HudAction::ConfirmPlannedDrawClaim,
+                                    "Reclamar tablas",
+                                    Color::srgb(0.24, 0.42, 0.24),
+                                    Color::srgb(0.55, 0.84, 0.52),
+                                ),
+                                (
+                                    HudAction::PlayPlannedWithoutDrawClaim,
+                                    "Solo jugar",
+                                    Color::srgb(0.32, 0.24, 0.16),
+                                    Color::srgb(0.75, 0.58, 0.34),
+                                ),
+                                (
+                                    HudAction::CancelPlannedDrawClaim,
+                                    "Cancelar (Esc)",
+                                    Color::srgb(0.24, 0.18, 0.14),
+                                    Color::srgb(0.58, 0.43, 0.26),
+                                ),
+                            ] {
+                                btns.spawn((
+                                    Node {
+                                        padding: UiRect::axes(px(12.0), px(8.0)),
+                                        border: UiRect::all(px(1.5)),
+                                        border_radius: BorderRadius::all(px(8.0)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(bg),
+                                    BorderColor::all(bd),
+                                    act,
+                                ))
+                                .observe(on_hud_click)
+                                .with_child((
+                                    Text::new(lbl),
+                                    ui_font(13.0),
+                                    TextColor(Color::WHITE),
+                                ));
+                            }
+                        });
+                });
+        });
 }
 
 fn on_hud_click(
@@ -1047,6 +1157,17 @@ fn on_hud_click(
         }
         HudAction::Promote(role) => {
             if let Some((from, to)) = session.pending_promotion.take() {
+                if session.game.rule_profile().is_competitive()
+                    && let Some(mv) = session.game.find_legal_move(from, to, Some(role))
+                    && let Some(reason) = session.game.can_claim_draw_after_move(&mv)
+                {
+                    session.pending_draw_claim = Some((from, to, Some(role), reason));
+                    session.selected = None;
+                    session.legal_targets.clear();
+                    session.board_dirty = true;
+                    session.hud_dirty = true;
+                    return;
+                }
                 let mover = session.game.turn();
                 if session.game.try_make_move(from, to, Some(role)).is_ok() {
                     session.record_move_played(mover);
@@ -1066,6 +1187,49 @@ fn on_hud_click(
                 session.hud_dirty = true;
             }
         }
+        HudAction::ConfirmPlannedDrawClaim => {
+            if let Some((san, captured, status)) = session.resolve_pending_draw_claim(true) {
+                sound_writer.write(sound_for_move(&san, captured, &status));
+                if status.is_over() {
+                    sound_writer.write(ChessSoundEvent::GameOver);
+                }
+            }
+        }
+        HudAction::PlayPlannedWithoutDrawClaim => {
+            if let Some((san, captured, status)) = session.resolve_pending_draw_claim(false) {
+                sound_writer.write(sound_for_move(&san, captured, &status));
+            }
+        }
+        HudAction::CancelPlannedDrawClaim => {
+            session.cancel_pending_draw_claim();
+        }
+    }
+}
+
+fn sync_draw_claim_modal(
+    session: Res<GameSession>,
+    mut modal_q: Query<&mut Node, With<DrawClaimModal>>,
+    mut txt_q: Query<&mut Text, With<DrawClaimModalText>>,
+) {
+    let Ok(mut modal) = modal_q.single_mut() else {
+        return;
+    };
+    let next_disp = if session.pending_draw_claim.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if modal.display != next_disp {
+        modal.display = next_disp;
+    }
+    if let Some((_, _, _, reason)) = session.pending_draw_claim
+        && let Ok(mut txt) = txt_q.single_mut()
+    {
+        let next = format!(
+            "Al jugar ese movimiento se configura causal de {}. ¿Quieres reclamar tablas, jugar sin reclamar o cancelar?",
+            reason.label()
+        );
+        set_text_if_changed(&mut txt, &next);
     }
 }
 
@@ -1241,6 +1405,10 @@ fn sync_hud_layout_and_turn(
                     let wf = session.faction_for(winner);
                     format!("¡Abandono! Ganó {}", wf.display_name())
                 }
+                GameStatus::DeclaredWin { winner } => {
+                    let wf = session.faction_for(winner);
+                    format!("Fin ({}): Ganó {}", session.game.status().pgn_result_str(), wf.display_name())
+                }
                 GameStatus::Stalemate
                 | GameStatus::DrawInsufficientMaterial
                 | GameStatus::DrawTimeoutInsufficientMaterial
@@ -1248,7 +1416,8 @@ fn sync_hud_layout_and_turn(
                 | GameStatus::DrawSeventyFiveMove
                 | GameStatus::DrawThreefoldRepetition
                 | GameStatus::DrawFivefoldRepetition
-                | GameStatus::DrawByClaim(_) => "Partida en Tablas".to_string(),
+                | GameStatus::DrawByClaim(_)
+                | GameStatus::DeclaredDraw => "Partida en Tablas".to_string(),
                 GameStatus::InProgress => {
                     format!("Turno: {} ({})", turn_faction.display_name(), side_label)
                 }
@@ -1406,6 +1575,15 @@ fn sync_hud_factions_and_captures(
                 let wf = session.faction_for(winner);
                 format!("¡Victoria de {}!\nPor abandono.", wf.display_name())
             }
+            GameStatus::DeclaredWin { winner } => {
+                let wf = session.faction_for(winner);
+                format!(
+                    "¡Victoria de {}!\nResultado PGN ({}) — motivo desconocido.",
+                    wf.display_name(),
+                    status.pgn_result_str()
+                )
+            }
+            GameStatus::DeclaredDraw => "Tablas declaradas (1/2-1/2).\nMotivo desconocido.".to_string(),
             GameStatus::Stalemate => "Tablas por rey ahogado.".to_string(),
             GameStatus::DrawInsufficientMaterial => "Tablas por material insuficiente.".to_string(),
             GameStatus::DrawTimeoutInsufficientMaterial => {
